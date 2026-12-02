@@ -227,14 +227,22 @@ def _parse_llm_response(response_text: str) -> list[dict]:
     import json
     import re
 
-    # Try to find JSON in response
-    json_match = re.search(r'\{[\s\S]*"questions"[\s\S]*\}', response_text)
-    if json_match:
-        try:
-            data = json.loads(json_match.group())
-            return data.get("questions", [])
-        except json.JSONDecodeError:
-            pass
+    # Try to find JSON in response (including markdown code blocks)
+    json_patterns = [
+        r'```json\s*(\{[\s\S]*?\})\s*```',
+        r'```\s*(\{[\s\S]*?\})\s*```',
+        r'(\{[\s\S]*?"questions"[\s\S]*?\})',
+    ]
+
+    for pattern in json_patterns:
+        json_match = re.search(pattern, response_text)
+        if json_match:
+            try:
+                json_str = json_match.group(1) if json_match.groups() else json_match.group()
+                data = json.loads(json_str)
+                return data.get("questions", [])
+            except json.JSONDecodeError:
+                continue
 
     return []
 
@@ -308,8 +316,8 @@ def generate_questions_rag(
         raw_questions = _parse_llm_response(response_text)
 
         if not raw_questions:
-            # Fallback to mock if parsing fails
-            questions = _generate_mock_questions(context, count, difficulty, topic_titles)
+            # JSON parse başarısız - hata ver
+            raise ValueError("Gemini AI'dan geçerli soru formatı alınamadı. Lütfen tekrar deneyin.")
         else:
             # Kesin olarak istenen sayıda soru al
             raw_questions = raw_questions[:count]
