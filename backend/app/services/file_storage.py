@@ -183,23 +183,28 @@ def _save_document_to_db(record: StoredFileRecord) -> None:
 
 
 def _extract_and_save_topics(file_id: str, extracted_text: str, conn=None) -> None:
-    """Metinden konuları çıkar ve veritabanına kaydet. Gemini API kullan."""
+    """Metinden konuları çıkar ve veritabanına kaydet. Gemini AI kullan."""
     try:
         import os
         from app.services.topic_extractor import (
-            extract_topics_hybrid,
+            extract_topics_ai,
+            extract_topics_simple,
             generate_topic_summary,
         )
 
         # Gemini API key'i al
         gemini_api_key = os.getenv("GEMINI_API_KEY")
 
-        # Hybrid extraction: önce rule-based, sonra AI
-        topic_result = extract_topics_hybrid(
+        # Önce AI ile dene
+        topic_result = extract_topics_ai(
             extracted_text,
             api_key=gemini_api_key,
             max_topics=10,
         )
+
+        # AI başarısız olursa veya çok az konu bulursa rule-based'e geç
+        if not topic_result.topics or topic_result.topics_found < 3:
+            topic_result = extract_topics_simple(extracted_text)
 
         if not topic_result.topics:
             return

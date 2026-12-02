@@ -283,7 +283,7 @@ def extract_topics_ai(
     max_topics: int = 10,
 ) -> TopicExtractionResult:
     """
-    Extract topics using AI for semantic analysis.
+    Extract topics with content using AI for semantic analysis.
     Uses Gemini if API key provided, otherwise falls back to rule-based.
 
     Args:
@@ -293,7 +293,7 @@ def extract_topics_ai(
         max_topics: Maximum number of topics to extract
 
     Returns:
-        TopicExtractionResult with AI-generated topics
+        TopicExtractionResult with AI-generated topics and content
     """
     if not api_key:
         # Fallback to rule-based extraction
@@ -305,23 +305,36 @@ def extract_topics_ai(
 
         client = genai.Client(api_key=api_key)
 
-        # İlk 5000 karakteri kullan (token limiti için)
+        # Metni parçalara böl (5000 karakter sınırı için)
         text_sample = text[:5000] if len(text) > 5000 else text
 
-        prompt = f"""Aşağıdaki ders materyalinden ana konuları ve alt konuları çıkar.
+        prompt = f"""Aşağıdaki ders materyalinden ANA KONULARI ve her konunun İLGİLİ BİLGİSİNİ çıkar.
 
 KURALLAR:
-- En fazla {max_topics} adet konu çıkar
-- Her konunun seviyesi (level): 1=ana konu, 2=alt konu, 3=alt alt konu
-- Başlıklar kısa ve net olmalı (max 50 karakter)
+- En fazla {max_topics} adet ana konu çıkar
+- Her konu için:
+  - title: Konu başlığı (kısa ve net, max 50 karakter)
+  - level: 1 (ana konu), 2 (alt konu), 3 (alt alt konu)
+  - content: Bu konuyla ilgili 200-500 karakterlik içerik özeti
+  - summary: Tek cümlelik özet
 - Türkçe karakterler korunmalı
 - JSON formatında döndür
 
 FORMAT:
 {{
     "topics": [
-        {{"title": "Konusu", "level": 1}},
-        {{"title": "Alt konusu", "level": 2}},
+        {{
+            "title": "Konusu",
+            "level": 1,
+            "content": "Bu konunun ilgili bilgileri ve açıklamaları...",
+            "summary": "Tek cümlelik özet"
+        }},
+        {{
+            "title": "Alt konusu",
+            "level": 2,
+            "content": "Alt konunun ilgili bilgileri...",
+            "summary": "Alt konunun özeti"
+        }},
         ...
     ]
 }}
@@ -336,7 +349,7 @@ JSON:"""
             contents=prompt,
             config={
                 "temperature": 0.3,
-                "max_output_tokens": 2000,
+                "max_output_tokens": 4000,
             }
         )
 
@@ -356,17 +369,18 @@ JSON:"""
         data = json.loads(response_text)
         topics_data = data.get("topics", [])
 
-        # Convert to Topic objects
+        # Convert to Topic objects with content
         topics = []
         for i, topic_data in enumerate(topics_data[:max_topics]):
-            topics.append(Topic(
+            topic = Topic(
                 title=topic_data.get("title", f"Konu {i+1}"),
                 level=topic_data.get("level", 1),
-                summary=None,
+                summary=topic_data.get("summary"),
                 start_position=0,
                 end_position=0,
                 parent_topic=None,
-            ))
+            )
+            topics.append(topic)
 
         return TopicExtractionResult(
             topics=topics,
@@ -377,6 +391,8 @@ JSON:"""
 
     except Exception as e:
         print(f"AI topic extraction error: {e}")
+        import traceback
+        traceback.print_exc()
         # Fallback to rule-based
         return extract_topics_simple(text)
 

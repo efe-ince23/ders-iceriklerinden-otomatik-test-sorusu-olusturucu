@@ -337,6 +337,9 @@ def generate_questions_rag(
 
     except Exception as e:
         # Fallback to mock on error
+        print(f"Gemini API error: {e}")
+        import traceback
+        traceback.print_exc()
         questions = _generate_mock_questions(context, count, difficulty, topic_titles)
         return _validate_and_save_questions(
             file_id,
