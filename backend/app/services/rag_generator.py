@@ -306,6 +306,8 @@ def generate_questions_rag(
             # Fallback to mock if parsing fails
             questions = _generate_mock_questions(context, count, difficulty, topic_titles)
         else:
+            # Kesin olarak istenen sayıda soru al
+            raw_questions = raw_questions[:count]
             questions = [
                 GeneratedQuestion(
                     question_text=q.get("question", ""),
@@ -315,7 +317,7 @@ def generate_questions_rag(
                     explanation=q.get("explanation", ""),
                     source_topic=topic_titles[0] if topic_titles else "Genel",
                 )
-                for q in raw_questions[:count]
+                for q in raw_questions
             ]
 
         # 7. Doğrula ve kaydet

@@ -50,11 +50,18 @@ class RuleBasedHeadingExtractor(HeadingPatternExtractor):
     BULLET_PATTERN = re.compile(r"^[\•\-\*\•]\s+(.+)$", re.MULTILINE)
     UNDERLINE_HEADING = re.compile(r"^(.+)\n[=\-]{3,}$", re.MULTILINE)
     MARKDOWN_HEADING = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
-    
+
     # Turkish education patterns
     UNIT_PATTERN = re.compile(r"^(\d+)\.?\s*ÜNİTE\.?\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
     LESSON_PATTERN = re.compile(r"^(\d+)\.?\s*KONU\.?\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
     TITLE_PATTERN = re.compile(r"^([A-ZĞÜŞİÖÇ][A-ZĞÜŞİÖÇa-zğüşöçı\s]{5,50})$", re.MULTILINE)
+
+    # Additional patterns for better detection
+    SECTION_PATTERN = re.compile(r"^BÖLÜM\s*\d+[:\.\s]*(.+)$", re.IGNORECASE | re.MULTILINE)
+    CHAPTER_PATTERN = re.compile(r"^BÖLÜM\s*\d+[:\.\s]*(.+)$", re.IGNORECASE | re.MULTILINE)
+    PARENTHESIS_PATTERN = re.compile(r"^(\d+)\)\s+(.+)$", re.MULTILINE)
+    BRACKET_PATTERN = re.compile(r"^\[(\d+)\]\s+(.+)$", re.MULTILINE)
+    DASH_PATTERN = re.compile(r"^[-–—]\s+(.+)$", re.MULTILINE)
     
     def __init__(self, min_heading_length: int = 3, max_heading_length: int = 80):
         self.min_heading_length = min_heading_length
@@ -80,11 +87,16 @@ class RuleBasedHeadingExtractor(HeadingPatternExtractor):
         level_map = {
             "unit": 1,
             "lesson": 1,
+            "section": 1,
+            "chapter": 1,
             "roman": 1,
             "letter": 2,
             "number": 2,
+            "parenthesis": 2,
+            "bracket": 2,
             "markdown": 0,  # Will be calculated from # count
             "bullet": 3,
+            "dash": 3,
             "underline": 1,
             "title": 1,
         }
@@ -94,50 +106,84 @@ class RuleBasedHeadingExtractor(HeadingPatternExtractor):
         """Extract all headings from text."""
         headings: list[tuple[str, int, int]] = []
         seen_titles = set()
-        
+
         # 1. ÜNİTE pattern (highest priority - Turkish education standard)
         for match in self.UNIT_PATTERN.finditer(text):
             title = match.group(2).strip()
             if self._is_valid_heading(title) and title not in seen_titles:
                 headings.append((title, 1, match.start()))
                 seen_titles.add(title)
-        
+
         # 2. KONU pattern (Turkish education standard)
         for match in self.LESSON_PATTERN.finditer(text):
             title = match.group(2).strip()
             if self._is_valid_heading(title) and title not in seen_titles:
                 headings.append((title, 1, match.start()))
                 seen_titles.add(title)
-        
-        # Only add other patterns if no ÜNİTE/KONU found
-        if not headings:
-            # 3. Roman numerals
-            for match in self.ROMAN_NUMERAL.finditer(text):
-                title = match.group(2).strip()
-                if self._is_valid_heading(title) and title not in seen_titles:
-                    headings.append((title, 1, match.start()))
+
+        # 3. BÖLÜM/SECTION pattern
+        for match in self.SECTION_PATTERN.finditer(text):
+            title = match.group(1).strip()
+            if self._is_valid_heading(title) and title not in seen_titles:
+                headings.append((title, 1, match.start()))
+                seen_titles.add(title)
+
+        # 4. CHAPTER pattern
+        for match in self.CHAPTER_PATTERN.finditer(text):
+            title = match.group(1).strip()
+            if self._is_valid_heading(title) and title not in seen_titles:
+                headings.append((title, 1, match.start()))
+                seen_titles.add(title)
+
+        # Always add other patterns (not just if ÜNİTE/KONU not found)
+        # 5. Roman numerals
+        for match in self.ROMAN_NUMERAL.finditer(text):
+            title = match.group(2).strip()
+            if self._is_valid_heading(title) and title not in seen_titles:
+                headings.append((title, 1, match.start()))
+                seen_titles.add(title)
+
+        # 6. Markdown headings
+        for match in self.MARKDOWN_HEADING.finditer(text):
+            level = len(match.group(1))
+            title = match.group(2).strip()
+            if self._is_valid_heading(title) and title not in seen_titles:
+                headings.append((title, level, match.start()))
+                seen_titles.add(title)
+
+        # 7. Numbered sections
+        for match in self.NUMBER_PATTERN.finditer(text):
+            title = match.group(2).strip()
+            if self._is_valid_heading(title) and title not in seen_titles:
+                num = match.group(1)
+                if num.count(".") <= 1:
+                    headings.append((title, 2, match.start()))
                     seen_titles.add(title)
-            
-            # 4. Markdown headings
-            for match in self.MARKDOWN_HEADING.finditer(text):
-                level = len(match.group(1))
-                title = match.group(2).strip()
-                if self._is_valid_heading(title) and title not in seen_titles:
-                    headings.append((title, level, match.start()))
-                    seen_titles.add(title)
-            
-            # 5. Numbered sections
-            for match in self.NUMBER_PATTERN.finditer(text):
-                title = match.group(2).strip()
-                if self._is_valid_heading(title) and title not in seen_titles:
-                    num = match.group(1)
-                    if num.count(".") <= 1:
-                        headings.append((title, 2, match.start()))
-                        seen_titles.add(title)
-        
+
+        # 8. Letter patterns (A. B. C.)
+        for match in self.LETTER_PATTERN.finditer(text):
+            title = match.group(2).strip()
+            if self._is_valid_heading(title) and title not in seen_titles:
+                headings.append((title, 2, match.start()))
+                seen_titles.add(title)
+
+        # 9. Parenthesis patterns (1) 2) 3))
+        for match in self.PARENTHESIS_PATTERN.finditer(text):
+            title = match.group(2).strip()
+            if self._is_valid_heading(title) and title not in seen_titles:
+                headings.append((title, 2, match.start()))
+                seen_titles.add(title)
+
+        # 10. Bracket patterns [1] [2] [3]
+        for match in self.BRACKET_PATTERN.finditer(text):
+            title = match.group(2).strip()
+            if self._is_valid_heading(title) and title not in seen_titles:
+                headings.append((title, 2, match.start()))
+                seen_titles.add(title)
+
         # Sort by position
         headings.sort(key=lambda x: x[2])
-        
+
         return headings
 
 
