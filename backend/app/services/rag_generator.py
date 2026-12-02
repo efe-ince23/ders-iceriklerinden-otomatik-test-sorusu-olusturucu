@@ -194,7 +194,7 @@ def generate_questions_rag(
     max_context_chars: int = 12000,
 ) -> QuestionGenerationResult:
     """
-    RAG ile soru üret.
+    RAG ile soru üret ve doğrula.
 
     Args:
         file_id: Dosya ID'si
@@ -236,12 +236,14 @@ def generate_questions_rag(
         else:
             # Mock mode
             questions = _generate_mock_questions(context, count, difficulty, topic_titles)
-            return QuestionGenerationResult(
-                questions=questions,
-                total_generated=len(questions),
-                source_document=file_id,
-                topics_used=topic_titles,
-                context_length=len(context),
+            # Doğrula ve kaydet
+            return _validate_and_save_questions(
+                file_id,
+                topic_ids,
+                questions,
+                context,
+                difficulty,
+                topic_titles,
             )
 
         # 6. Parse et
@@ -263,24 +265,104 @@ def generate_questions_rag(
                 for q in raw_questions[:count]
             ]
 
-        return QuestionGenerationResult(
-            questions=questions,
-            total_generated=len(questions),
-            source_document=file_id,
-            topics_used=topic_titles,
-            context_length=len(context),
+        # 7. Doğrula ve kaydet
+        return _validate_and_save_questions(
+            file_id,
+            topic_ids,
+            questions,
+            context,
+            difficulty,
+            topic_titles,
         )
 
     except Exception as e:
         # Fallback to mock on error
         questions = _generate_mock_questions(context, count, difficulty, topic_titles)
-        return QuestionGenerationResult(
-            questions=questions,
-            total_generated=len(questions),
-            source_document=file_id,
-            topics_used=topic_titles,
-            context_length=len(context),
+        return _validate_and_save_questions(
+            file_id,
+            topic_ids,
+            questions,
+            context,
+            difficulty,
+            topic_titles,
         )
+
+
+def _validate_and_save_questions(
+    file_id: str,
+    topic_ids: list[str],
+    questions: list[GeneratedQuestion],
+    context: str,
+    difficulty: str,
+    topic_titles: list[str],
+) -> QuestionGenerationResult:
+    """
+    Soruları doğrula ve veritabanına kaydet.
+
+    Args:
+        file_id: Dosya ID
+        topic_ids: Konu ID'leri
+        questions: Üretilen sorular
+        context: Bağlam metni
+        difficulty: Zorluk
+        topic_titles: Konu başlıkları
+
+    Returns:
+        QuestionGenerationResult
+    """
+    from app.services.question_validator import (
+        QuestionValidator,
+        filter_valid_questions,
+        validate_questions_batch,
+    )
+
+    # Convert to dict format for validator
+    questions_dict = [
+        {
+            "question_text": q.question_text,
+            "options": q.options,
+            "correct_answer": q.correct_answer,
+        }
+        for q in questions
+    ]
+
+    # Validate all questions
+    validation_results = validate_questions_batch(questions_dict, context)
+
+    # Filter valid questions (min score 0.7)
+    valid_questions_dict = filter_valid_questions(
+        questions_dict, validation_results, min_score=0.7
+    )
+
+    # Convert back to GeneratedQuestion
+    valid_questions = [
+        GeneratedQuestion(
+            question_text=q["question_text"],
+            options=q["options"],
+            correct_answer=q["correct_answer"],
+            difficulty=difficulty,
+            explanation="",
+            source_topic=topic_titles[0] if topic_titles else "Genel",
+        )
+        for q in valid_questions_dict
+    ]
+
+    # Save to database
+    if valid_questions:
+        saved_ids = save_generated_questions(file_id, valid_questions, difficulty)
+        print(f"Saved {len(saved_ids)} validated questions to database")
+    else:
+        print("No questions passed validation, using all questions as fallback")
+        valid_questions = questions
+        save_generated_questions(file_id, valid_questions, difficulty)
+
+    return QuestionGenerationResult(
+        questions=valid_questions,
+        total_generated=len(valid_questions),
+        source_document=file_id,
+        topics_used=topic_titles,
+        context_length=len(context),
+    )
 
 
 def _fetch_topic_titles(topic_ids: list[str]) -> list[str]:
@@ -315,9 +397,16 @@ def save_generated_questions(
     file_id: str,
     questions: list[GeneratedQuestion],
     difficulty: str = "Orta",
+    topic_ids: list[str] | None = None,
 ) -> list[str]:
     """
     Üretilen soruları veritabanına kaydet.
+
+    Args:
+        file_id: Dosya ID'si
+        questions: Soru listesi
+        difficulty: Zorluk seviyesi
+        topic_ids: İlgili konu ID'leri (opsiyonel)
 
     Returns:
         List of question IDs
@@ -340,18 +429,27 @@ def save_generated_questions(
 
             document_id = doc_row[0]
 
+            # Get first topic ID if provided
+            topic_id = None
+            if topic_ids and len(topic_ids) > 0:
+                try:
+                    topic_id = uuid.UUID(topic_ids[0])
+                except ValueError:
+                    pass
+
             for i, q in enumerate(questions):
                 qid = uuid.uuid4()
 
                 # Insert question
                 conn.execute(
                     text("""
-                        INSERT INTO questions (id, document_id, question_text, difficulty, explanation, created_at)
-                        VALUES (:id, :doc_id, :text, :diff, :expl, NOW() AT TIME ZONE 'utc')
+                        INSERT INTO questions (id, document_id, topic_id, question_text, difficulty, explanation, created_at)
+                        VALUES (:id, :doc_id, :topic_id, :text, :diff, :expl, NOW() AT TIME ZONE 'utc')
                     """),
                     {
                         "id": qid,
                         "doc_id": document_id,
+                        "topic_id": topic_id,
                         "text": q.question_text,
                         "diff": q.difficulty,
                         "expl": q.explanation,
