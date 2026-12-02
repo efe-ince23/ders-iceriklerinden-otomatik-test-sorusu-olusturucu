@@ -366,8 +366,29 @@ JSON:"""
             json_end = response_text.find("```", json_start)
             response_text = response_text[json_start:json_end].strip()
 
-        data = json.loads(response_text)
-        topics_data = data.get("topics", [])
+        # If JSON parsing fails, try to extract topics manually
+        try:
+            data = json.loads(response_text)
+            topics_data = data.get("topics", [])
+        except json.JSONDecodeError:
+            # Fallback: extract topics from plain text response
+            topics_data = []
+            lines = response_text.split('\n')
+            for line in lines:
+                line = line.strip()
+                if line and not line.startswith('{') and not line.startswith('}'):
+                    # Simple extraction: "- Title" or "1. Title"
+                    import re
+                    match = re.match(r'[-\d\.\)]*\s*([^\n:]+)', line)
+                    if match:
+                        title = match.group(1).strip()
+                        if len(title) > 5 and len(title) < 50:
+                            topics_data.append({
+                                "title": title,
+                                "level": 1,
+                                "content": "",
+                                "summary": "",
+                            })
 
         # Convert to Topic objects with content
         topics = []
@@ -375,7 +396,7 @@ JSON:"""
             topic = Topic(
                 title=topic_data.get("title", f"Konu {i+1}"),
                 level=topic_data.get("level", 1),
-                summary=topic_data.get("summary"),
+                summary=topic_data.get("summary") or topic_data.get("content", "")[:100],
                 start_position=0,
                 end_position=0,
                 parent_topic=None,

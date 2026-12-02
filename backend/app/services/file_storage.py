@@ -207,7 +207,20 @@ def _extract_and_save_topics(file_id: str, extracted_text: str, conn=None) -> No
             topic_result = extract_topics_simple(extracted_text)
 
         if not topic_result.topics:
-            return
+            # Hiç konu bulunamadıysa, genel bir konu oluştur
+            from app.services.topic_extractor import Topic
+            topic_result.topics = [
+                Topic(
+                    title="Genel",
+                    level=1,
+                    summary="Belge içeriği",
+                    start_position=0,
+                    end_position=len(extracted_text),
+                    parent_topic=None,
+                )
+            ]
+            topic_result.topics_found = 1
+            topic_result.extraction_method = "fallback_general"
 
         # Ana document ID'yi bul
         if conn is None:
