@@ -1,24 +1,58 @@
 # Ders İçeriklerinden Otomatik Çoktan Seçmeli Soru Oluşturma Sistemi
 
-React, TypeScript ve Vite ile hazırlanmış Türkçe başlangıç sayfası.
+React + TypeScript + Vite arayüzü ve FastAPI backend altyapısı ile hazırlanmış proje iskeleti.
 
 ## Gerekenler
 
 - Node.js (npm ile birlikte gelir)
+- Python 3.10+ (projede `backend/.venv` sanal ortamı ile kullanılır)
 
-Node.js, JavaScript uygulamalarını bilgisayarınızda çalıştıran programdır. Kurduktan sonra yeni bir terminal açın.
+## Kurulum ve Çalıştırma
 
-## İlk kurulum ve çalıştırma
+### 1. Veritabanı (PostgreSQL)
 
-Proje klasöründe şu komutları sırayla çalıştırın:
+Proje kökünde Docker üzerinden PostgreSQL başlatmak için:
+
+```powershell
+docker compose up -d
+```
+
+Veya yerel PostgreSQL (port `5432`) kullanıyorsanız `dersmatik` veritabanını oluşturup `backend\.env` içinde `DATABASE_URL` değerini ayarlayın (bkz. `backend\.env.example`). Ardından tabloları oluşturun:
+
+```powershell
+backend\.venv\Scripts\python.exe -m alembic -c backend\alembic.ini upgrade head
+```
+
+### 2. Backend (FastAPI)
+
+Proje kök klasöründe Python sanal ortamını oluşturup bağımlılıkları kurun:
+
+```powershell
+python -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
+
+FastAPI sunucusunu başlatın (`http://127.0.0.1:8000`):
+
+```powershell
+backend\.venv\Scripts\uvicorn.exe app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload
+```
+
+Swagger API dokümantasyonunu görmek için tarayıcıda `http://127.0.0.1:8000/docs` adresini açabilirsiniz.
+
+### 3. Frontend (React + Vite)
+
+Yeni bir terminalde proje kök klasöründe şu komutları çalıştırın:
 
 ```powershell
 npm.cmd install
 npm.cmd run dev
 ```
 
-Windows PowerShell kullanıyorsanız `npm.cmd` yazın. Terminalde gösterilen yerel adresi (çoğunlukla `http://localhost:5173`) tarayıcınızda açın. `npm.cmd install`, projenin ihtiyaç duyduğu paketleri indirir. `npm.cmd run dev`, geliştirme sunucusunu başlatır. Durdurmak için terminalde `Ctrl + C` tuşlarına basın.
+Tarayıcıda `http://localhost:5173` adresini açın. Vite geliştirme sunucusu `/api` isteklerini otomatik olarak `http://127.0.0.1:8000` adresindeki FastAPI sunucusuna yönlendirir.
 
-## Bu sürümde
+## Bu Sürümde
 
-Dosya seçimi ve sürükleyip bırakma, PDF/DOCX/PPTX tür kontrolü, soru sayısı ve zorluk seçimi çalışır. Dosya sunucuya gönderilmez ve soru üretimi henüz bağlı değildir; düğmeye basınca bu durum sayfada açıklanır.
+- PDF, DOCX ve PPTX dosyaları için sürükle-bırak ve dosya seçme alanı, soru sayısı (`5/10/15/20`) ve zorluk (`Kolay/Orta/Zor`) seçimi çalışır.
+- Üst çubuktaki durum rozeti `/api/health` üzerinden FastAPI sunucusunun bağlantı durumunu gösterir ve tıklandığında bağlantıyı yeniden kontrol eder.
+- **Soru Oluştur** butonuna basıldığında dosya ve seçilen parametreler `POST /api/questions/generate` endpoint'ine gönderilir, sunucu tarafında doğrulanır ve bağlantı sonucu arayüzde gösterilir.

@@ -1,37 +1,265 @@
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
-import { ArrowRight, BookOpen, Check, FileText, GraduationCap, Sparkles, UploadCloud, X } from 'lucide-react'
+import { AlertCircle, ArrowRight, BookOpen, Check, FileText, GraduationCap, Loader2, Sparkles, UploadCloud, X } from 'lucide-react'
+import { ApiConnectionError, checkHealth, deleteUploadedFile, generateQuestions, getTopicsByDocument, selectTopicsForQuestions, uploadFile } from './services/api'
+import type { FileMetadata, GenerateQuestionsResponse, QuestionLevel, TopicResponse } from './services/api'
 
 const acceptedExtensions = ['.pdf', '.docx', '.pptx']
+const levels: QuestionLevel[] = ['Kolay', 'Orta', 'Zor']
+const maxFileSizeBytes = 20 * 1024 * 1024
+
+type BackendStatus = 'checking' | 'online' | 'offline'
+
+interface NoticeState {
+  type: 'success' | 'error'
+  text: string
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
 
 function App() {
-  // Form verileri: seçilen dosya, soru sayısı, zorluk ve kullanıcıya gösterilen mesaj.
   const inputRef = useRef<HTMLInputElement>(null)
+  const healthControllerRef = useRef<AbortController | null>(null)
+  const uploadControllerRef = useRef<AbortController | null>(null)
   const [file, setFile] = useState<File | null>(null)
+  const [uploadedFile, setUploadedFile] = useState<FileMetadata | null>(null)
   const [count, setCount] = useState(10)
-  const [level, setLevel] = useState('Orta')
-  const [notice, setNotice] = useState('')
+  const [level, setLevel] = useState<QuestionLevel>('Orta')
+  const [notice, setNotice] = useState<NoticeState | null>(null)
+  const [result, setResult] = useState<GenerateQuestionsResponse | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>('checking')
+  const [topics, setTopics] = useState<TopicResponse[]>([])
+  const [selectedTopics, setSelectedTopics] = useState<Set<string>>(new Set())
+  const [topicsLoading, setTopicsLoading] = useState(false)
+  const [showTopicSelector, setShowTopicSelector] = useState(false)
 
-  // Uzantı kontrolü, yalnızca istenen üç dosya türünün seçilmesini sağlar.
-  const setValidFile = (nextFile?: File) => {
+  const refreshHealth = useCallback(() => {
+    healthControllerRef.current?.abort()
+    const controller = new AbortController()
+    healthControllerRef.current = controller
+    setBackendStatus('checking')
+
+    checkHealth(controller.signal)
+      .then(() => setBackendStatus('online'))
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setBackendStatus('offline')
+      })
+  }, [])
+
+  useEffect(() => {
+    refreshHealth()
+    return () => {
+      healthControllerRef.current?.abort()
+      uploadControllerRef.current?.abort()
+    }
+  }, [refreshHealth])
+
+  const resetInput = () => {
+    if (inputRef.current) {
+      inputRef.current.value = ''
+    }
+  }
+
+  // Uzantı ve boyut kontrolü sonrası dosyayı hemen backend'e yükler.
+  const handleFileSelection = async (nextFile?: File) => {
     if (!nextFile) return
     const extension = `.${nextFile.name.split('.').pop()?.toLowerCase()}`
     if (!acceptedExtensions.includes(extension)) {
-      setNotice('Lütfen PDF, DOCX veya PPTX biçiminde bir dosya seçin.')
+      resetInput()
+      setNotice({ type: 'error', text: 'Lütfen PDF, DOCX veya PPTX biçiminde bir dosya seçin.' })
       return
     }
+    if (nextFile.size === 0) {
+      resetInput()
+      setNotice({ type: 'error', text: 'Seçilen dosya boş görünüyor.' })
+      return
+    }
+    if (nextFile.size > maxFileSizeBytes) {
+      resetInput()
+      setNotice({ type: 'error', text: 'Dosya boyutu 20 MB sınırını aşıyor.' })
+      return
+    }
+
+    uploadControllerRef.current?.abort()
+    const controller = new AbortController()
+    uploadControllerRef.current = controller
+
+    if (uploadedFile) {
+      void deleteUploadedFile(uploadedFile.file_id).catch(() => {})
+    }
+
     setFile(nextFile)
-    setNotice('')
+    setUploadedFile(null)
+    setResult(null)
+    setNotice(null)
+    setUploading(true)
+    setTopics([])
+    setSelectedTopics(new Set())
+    setShowTopicSelector(false)
+
+    try {
+      const response = await uploadFile(nextFile, controller.signal)
+      setBackendStatus('online')
+      setUploadedFile(response.file)
+      setNotice({ type: 'success', text: response.message })
+      
+      // Konuları yükle
+      await loadTopics(response.file.file_id)
+    } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      if (error instanceof ApiConnectionError) {
+        setBackendStatus('offline')
+      } else {
+        setBackendStatus('online')
+        setFile(null)
+        resetInput()
+      }
+      setUploadedFile(null)
+      const message = error instanceof Error ? error.message : 'Dosya sunucuya yüklenemedi.'
+      setNotice({ type: 'error', text: message })
+    } finally {
+      if (uploadControllerRef.current === controller) {
+        setUploading(false)
+      }
+    }
   }
 
-  const handleChange = (event: ChangeEvent<HTMLInputElement>) => setValidFile(event.target.files?.[0])
-  // Sürükle-bırak alanına bırakılan dosyayı da aynı uzantı kontrolünden geçirir.
+  const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
+    void handleFileSelection(event.target.files?.[0])
+  }
+
+  // Sürükle-bırak alanına bırakılan dosyayı da aynı doğrulama ve yükleme akışından geçirir.
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault()
     setDragging(false)
-    setValidFile(event.dataTransfer.files[0])
+    void handleFileSelection(event.dataTransfer.files[0])
   }
+
+  const handleRemoveFile = () => {
+    uploadControllerRef.current?.abort()
+    if (uploadedFile) {
+      void deleteUploadedFile(uploadedFile.file_id).catch(() => {})
+    }
+    setUploading(false)
+    setFile(null)
+    setUploadedFile(null)
+    setResult(null)
+    setTopics([])
+    setSelectedTopics(new Set())
+    setNotice(null)
+    resetInput()
+  }
+
+  // Dosya yüklendikten sonra konuları getir
+  const loadTopics = useCallback(async (docId: string) => {
+    setTopicsLoading(true)
+    try {
+      const response = await getTopicsByDocument(docId)
+      setTopics(response.topics)
+      
+      // Varsayılan olarak tüm konuları seç
+      const allIds = new Set(response.topics.map(t => t.id))
+      setSelectedTopics(allIds)
+      
+      if (response.topics.length > 0) {
+        setShowTopicSelector(true)
+        setNotice({ 
+          type: 'success', 
+          text: `${response.topics.length} konu tespit edildi. Soru oluşturmak istediğiniz konuları seçebilirsiniz.` 
+        })
+      }
+    } catch {
+      // Konu yükleme hatası kritik değil
+    } finally {
+      setTopicsLoading(false)
+    }
+  }, [])
+
+  // Konu seçimi değiştiğinde
+  const handleTopicToggle = (topicId: string) => {
+    const newSelected = new Set(selectedTopics)
+    if (newSelected.has(topicId)) {
+      newSelected.delete(topicId)
+    } else {
+      newSelected.add(topicId)
+    }
+    setSelectedTopics(newSelected)
+  }
+
+  // Tümünü seç/kaldır
+  const toggleAllTopics = () => {
+    if (selectedTopics.size === topics.length) {
+      setSelectedTopics(new Set())
+    } else {
+      setSelectedTopics(new Set(topics.map(t => t.id)))
+    }
+  }
+
+  const handleGenerate = async () => {
+    if (!file) {
+      setNotice({ type: 'error', text: 'Devam etmek için önce bir ders materyali seçin.' })
+      return
+    }
+    if (uploading) {
+      return
+    }
+    if (selectedTopics.size === 0) {
+      setNotice({ type: 'error', text: 'En az bir konu seçmelisiniz.' })
+      return
+    }
+
+    setSubmitting(true)
+    setNotice(null)
+    try {
+      // Seçilen konuları backend'e bildir
+      if (uploadedFile) {
+        await selectTopicsForQuestions(uploadedFile.file_id, Array.from(selectedTopics))
+      }
+      
+      const response = await generateQuestions(
+        uploadedFile ? { fileId: uploadedFile.file_id } : { file },
+        count,
+        level,
+      )
+      setBackendStatus('online')
+      setUploadedFile(response.file)
+      setResult(response)
+      setNotice({ type: 'success', text: response.message })
+    } catch (error: unknown) {
+      setResult(null)
+      if (error instanceof ApiConnectionError) {
+        setBackendStatus('offline')
+      } else {
+        setBackendStatus('online')
+      }
+      const message = error instanceof Error ? error.message : 'Soru oluşturma isteği sırasında beklenmeyen bir hata oluştu.'
+      setNotice({ type: 'error', text: message })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const statusLabel =
+    backendStatus === 'online'
+      ? 'Sunucu bağlı'
+      : backendStatus === 'checking'
+        ? 'Sunucu kontrol ediliyor'
+        : 'Sunucu çevrimdışı'
+
+  const fileStatusText = uploading
+    ? 'Sunucuya yükleniyor...'
+    : uploadedFile
+      ? 'Sunucuya yüklendi'
+      : 'Yüklenmeye hazır'
 
   return (
     <main className="page-shell">
@@ -40,7 +268,14 @@ function App() {
           <span className="brand-mark"><BookOpen size={21} strokeWidth={2.2} /></span>
           <span className="brand-name">Ders<span>matik</span></span>
         </a>
-        <div className="topbar-note"><span className="status-dot" /> Öğrenmeyi kolaylaştırır</div>
+        <button
+          className="topbar-note topbar-status-button"
+          type="button"
+          onClick={refreshHealth}
+          title="FastAPI sunucu bağlantısını yeniden kontrol et"
+        >
+          <span className={`status-dot is-${backendStatus}`} /> {statusLabel}
+        </button>
       </header>
 
       <section className="hero" id="baslangic">
@@ -65,9 +300,21 @@ function App() {
         >
           {file ? (
             <div className="file-selected">
-              <span className="file-icon"><FileText size={22} /></span>
-              <span className="file-info"><strong>{file.name}</strong><small>{(file.size / (1024 * 1024)).toFixed(2)} MB · Yüklemeye hazır</small></span>
-              <button className="remove-file" type="button" aria-label="Dosyayı kaldır" onClick={() => { setFile(null); if (inputRef.current) inputRef.current.value = '' }}><X size={18} /></button>
+              <span className="file-icon">
+                {uploading ? <Loader2 className="spin" size={20} /> : <FileText size={22} />}
+              </span>
+              <span className="file-info">
+                <strong>{file.name}</strong>
+                <small>{formatFileSize(file.size)} · {fileStatusText}</small>
+              </span>
+              <button
+                className="remove-file"
+                type="button"
+                aria-label="Dosyayı kaldır"
+                onClick={handleRemoveFile}
+              >
+                <X size={18} />
+              </button>
             </div>
           ) : (
             <>
@@ -80,6 +327,50 @@ function App() {
         </div>
         <div className="file-hint"><span>Desteklenen dosya türleri</span><div className="file-types"><span>PDF</span><span>DOCX</span><span>PPTX</span></div><span className="size-hint">En fazla 20 MB</span></div>
 
+        {/* Konu Seçim Alanı */}
+        {showTopicSelector && (
+          <div className="topic-selector">
+            <div className="topic-header">
+              <div className="topic-title">
+                <GraduationCap size={18} />
+                <span>Konu Seçimi</span>
+                <span className="topic-count">({selectedTopics.size}/{topics.length})</span>
+              </div>
+              <button type="button" className="topic-toggle-all" onClick={toggleAllTopics}>
+                {selectedTopics.size === topics.length ? 'Tümünü Kaldır' : 'Tümünü Seç'}
+              </button>
+            </div>
+            
+            {topicsLoading ? (
+              <div className="topics-loading">
+                <Loader2 className="spin" size={16} />
+                <span>Konular yükleniyor...</span>
+              </div>
+            ) : (
+              <div className="topic-list">
+                {topics.map((topic) => (
+                  <label key={topic.id} className={`topic-item ${selectedTopics.has(topic.id) ? 'selected' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={selectedTopics.has(topic.id)}
+                      onChange={() => handleTopicToggle(topic.id)}
+                    />
+                    <div className="topic-content">
+                      <span className="topic-name">
+                        {topic.level > 1 && <span className="topic-indent">└ </span>}
+                        {topic.title}
+                      </span>
+                      {topic.summary && (
+                        <span className="topic-summary">{topic.summary}</span>
+                      )}
+                    </div>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="divider" />
         <div className="options-grid">
           <fieldset className="option-group">
@@ -91,17 +382,41 @@ function App() {
           <fieldset className="option-group">
             <legend>Zorluk seviyesi</legend>
             <div className="segmented level-select">
-              {['Kolay', 'Orta', 'Zor'].map((item) => <button type="button" key={item} className={level === item ? 'active' : ''} aria-pressed={level === item} onClick={() => setLevel(item)}>{item}</button>)}
+              {levels.map((item) => <button type="button" key={item} className={level === item ? 'active' : ''} aria-pressed={level === item} onClick={() => setLevel(item)}>{item}</button>)}
             </div>
           </fieldset>
         </div>
 
-        {/* Gerçek soru üretimi bağlı değil; şimdilik kullanıcıya bilgilendirme gösterir. */}
-        <button className="create-button" type="button" onClick={() => setNotice(file ? 'Soru oluşturma özelliği henüz sisteme bağlanmadı. Bu özellik hazır olduğunda ders materyalinizden sorular oluşturabileceksiniz.' : 'Devam etmek için önce bir ders materyali seçin.')}>
-          <Sparkles size={17} /> Soru Oluştur <span className="button-detail">{count} soru · {level.toLocaleLowerCase('tr-TR')}</span> <ArrowRight className="button-arrow" size={18} />
+        <button className="create-button" type="button" disabled={uploading || submitting} onClick={handleGenerate}>
+          {uploading || submitting ? <Loader2 className="spin" size={17} /> : <Sparkles size={17} />}
+          {uploading ? 'Dosya Yükleniyor...' : submitting ? 'Gönderiliyor...' : 'Soru Oluştur'}
+          <span className="button-detail">{count} soru · {level.toLocaleLowerCase('tr-TR')}</span>
+          <ArrowRight className="button-arrow" size={18} />
         </button>
-        {notice && <div className={`notice ${notice.startsWith('Lütfen') ? 'error' : ''}`} role="status"><span className="notice-check"><Check size={15} /></span>{notice}</div>}
-        <p className="privacy-note">Dosyanız güvenliğiniz için bu örnek sayfada sunucuya gönderilmez.</p>
+
+        {notice && (
+          <div className={`notice ${notice.type === 'error' ? 'error' : ''}`} role="status">
+            <span className="notice-check">
+              {notice.type === 'error' ? <AlertCircle size={15} /> : <Check size={15} />}
+            </span>
+            <div>
+              <div>{notice.text}</div>
+              {(result?.file ?? uploadedFile) && notice.type === 'success' && (
+                <div className="notice-meta">
+                  Dosya kimliği: <code>{(result?.file ?? uploadedFile)!.file_id}</code> ·{' '}
+                  <strong>{(result?.file ?? uploadedFile)!.filename}</strong> ({formatFileSize((result?.file ?? uploadedFile)!.size_bytes)}, {(result?.file ?? uploadedFile)!.extension.toUpperCase()})
+                  {(result?.file ?? uploadedFile)!.character_count > 0 && (
+                    <>
+                      {' '}· {(result?.file ?? uploadedFile)!.unit_count} {(result?.file ?? uploadedFile)!.unit_label} ·{' '}
+                      {(result?.file ?? uploadedFile)!.character_count.toLocaleString('tr-TR')} karakter okundu
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+        <p className="privacy-note">Dosyanız işlenmek üzere yerel FastAPI sunucusuna güvenli şekilde iletilir.</p>
       </section>
       <footer>Öğrenmenin daha iyi bir yolu. <span>© 2026 Dersmatik</span></footer>
     </main>
