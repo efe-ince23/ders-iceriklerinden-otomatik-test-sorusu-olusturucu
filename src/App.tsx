@@ -169,21 +169,54 @@ function App() {
     setTopicsLoading(true)
     try {
       const response = await getTopicsByDocument(docId)
-      setTopics(response.topics)
-      
-      // Varsayılan olarak tüm konuları seç
-      const allIds = new Set(response.topics.map(t => t.id))
-      setSelectedTopics(allIds)
-      
-      if (response.topics.length > 0) {
+
+      // Eğer hiç konu yoksa, genel konu oluştur
+      if (response.topics.length === 0) {
+        const generalTopic = {
+          id: docId, // document_id kullan
+          title: 'Genel',
+          summary: 'Belge içeriği',
+          order_index: 0,
+          level: 1,
+          question_count: 0,
+        }
+        setTopics([generalTopic])
+        setSelectedTopics(new Set([docId]))
         setShowTopicSelector(true)
-        setNotice({ 
-          type: 'success', 
-          text: `${response.topics.length} konu tespit edildi. Soru oluşturmak istediğiniz konuları seçebilirsiniz.` 
+        setNotice({
+          type: 'success',
+          text: 'Belge yüklendi. Genel içerikten soru oluşturabilirsiniz.'
+        })
+      } else {
+        setTopics(response.topics)
+
+        // Varsayılan olarak tüm konuları seç
+        const allIds = new Set(response.topics.map(t => t.id))
+        setSelectedTopics(allIds)
+
+        setShowTopicSelector(true)
+        setNotice({
+          type: 'success',
+          text: `${response.topics.length} konu tespit edildi. Soru oluşturmak istediğiniz konuları seçebilirsiniz.`
         })
       }
     } catch {
-      // Konu yükleme hatası kritik değil
+      // Konu yükleme hatası - genel konu ile devam et
+      const generalTopic = {
+        id: docId,
+        title: 'Genel',
+        summary: 'Belge içeriği',
+        order_index: 0,
+        level: 1,
+        question_count: 0,
+      }
+      setTopics([generalTopic])
+      setSelectedTopics(new Set([docId]))
+      setShowTopicSelector(true)
+      setNotice({
+        type: 'error',
+        text: 'Konu tespiti yapılamadı. Genel içerikten soru oluşturabilirsiniz.'
+      })
     } finally {
       setTopicsLoading(false)
     }
@@ -225,9 +258,14 @@ function App() {
     setSubmitting(true)
     setNotice(null)
     try {
-      // Seçilen konuları backend'e bildir
-      if (uploadedFile) {
-        await selectTopicsForQuestions(uploadedFile.file_id, Array.from(selectedTopics))
+      // Seçilen konuları backend'e bildir (varsa)
+      if (uploadedFile && selectedTopics.size > 0) {
+        try {
+          await selectTopicsForQuestions(uploadedFile.file_id, Array.from(selectedTopics))
+        } catch (e) {
+          // Topic selection hatası kritik değil, devam et
+          console.log('Topic selection error (ignored):', e)
+        }
       }
 
       const response = await generateQuestions(
