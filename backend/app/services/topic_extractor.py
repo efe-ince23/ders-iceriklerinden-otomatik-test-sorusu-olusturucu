@@ -279,7 +279,7 @@ def extract_topics_simple(text: str, use_hierarchy: bool = True) -> TopicExtract
 def extract_topics_ai(
     text: str,
     api_key: Optional[str] = None,
-    model: str = "gemini-1.5-flash",
+    model: str = "gemini-2.0-flash",
     max_topics: int = 10,
 ) -> TopicExtractionResult:
     """
@@ -300,11 +300,10 @@ def extract_topics_ai(
         return extract_topics_simple(text)
 
     try:
-        import google.generativeai as genai
+        from google import genai
         import json
 
-        genai.configure(api_key=api_key)
-        model_obj = genai.GenerativeModel(model)
+        client = genai.Client(api_key=api_key)
 
         # İlk 5000 karakteri kullan (token limiti için)
         text_sample = text[:5000] if len(text) > 5000 else text
@@ -332,12 +331,13 @@ METİN:
 
 JSON:"""
 
-        response = model_obj.generate_content(
-            prompt,
-            generation_config=genai.types.GenerationConfig(
-                temperature=0.3,
-                max_output_tokens=2000,
-            )
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config={
+                "temperature": 0.3,
+                "max_output_tokens": 2000,
+            }
         )
 
         # Parse JSON response

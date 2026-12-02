@@ -37,13 +37,13 @@ def _get_llm_client():
     Get LLM client (Gemini, OpenAI, Ollama, or fallback to mock).
     Returns a dict with 'type' and 'client' keys.
     """
-    # Try Gemini first (Google)
+    # Try Gemini first (Google) - Yeni google-genai SDK
     gemini_key = os.getenv("GEMINI_API_KEY")
     if gemini_key:
         try:
-            import google.generativeai as genai
-            genai.configure(api_key=gemini_key)
-            return {"type": "gemini", "client": genai}
+            from google import genai
+            client = genai.Client(api_key=gemini_key)
+            return {"type": "gemini", "client": client}
         except ImportError:
             pass
 
@@ -115,16 +115,16 @@ Lütfen TAM OLARAK {count} adet {difficulty} seviyesinde çoktan seçmeli soru h
     return prompt
 
 
-def _call_gemini(genai, prompt: str, model: str = "gemini-1.5-flash", max_tokens: int = 4000) -> str:
-    """Call Google Gemini API."""
+def _call_gemini(client, prompt: str, model: str = "gemini-2.0-flash", max_tokens: int = 4000) -> str:
+    """Call Google Gemini API using new google-genai SDK."""
     try:
-        model_obj = genai.GenerativeModel(model)
-        response = model_obj.generate_content(
-            prompt,
-            generation_config=genai.types.GenerationConfig(
-                temperature=0.7,
-                max_output_tokens=max_tokens,
-            )
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config={
+                "temperature": 0.7,
+                "max_output_tokens": max_tokens,
+            }
         )
         return response.text
     except Exception as e:
