@@ -51,8 +51,28 @@ npm.cmd run dev
 
 Tarayıcıda `http://localhost:5173` adresini açın. Vite geliştirme sunucusu `/api` isteklerini otomatik olarak `http://127.0.0.1:8000` adresindeki FastAPI sunucusuna yönlendirir.
 
+## LLM API Ayarları (Soru Üretimi)
+
+Sistem gerçek sorular üretmek için LLM API kullanır. `backend/.env` dosyasını düzenleyin:
+
+### OpenAI (Önerilen)
+```env
+OPENAI_API_KEY=sk-your-openai-api-key-here
+```
+
+### Ollama (Yerel LLM - Ücretsiz)
+```env
+OLLAMA_BASE_URL=http://localhost:11434
+```
+Önce Ollama'yı indirip kurun: https://ollama.com
+
+**Not:** API key eklenmezse sistem mock (test) sorular üretir.
+
 ## Bu Sürümde
 
 - PDF, DOCX ve PPTX dosyaları için sürükle-bırak ve dosya seçme alanı, soru sayısı (`5/10/15/20`) ve zorluk (`Kolay/Orta/Zor`) seçimi çalışır.
 - Üst çubuktaki durum rozeti `/api/health` üzerinden FastAPI sunucusunun bağlantı durumunu gösterir ve tıklandığında bağlantıyı yeniden kontrol eder.
-- **Soru Oluştur** butonuna basıldığında dosya ve seçilen parametreler `POST /api/questions/generate` endpoint'ine gönderilir, sunucu tarafında doğrulanır ve bağlantı sonucu arayüzde gösterilir.
+- Dosya yüklendiğinde otomatik konu tespiti yapılır ve kullanıcı konu seçebilir.
+- **Soru Oluştur** butonuna basıldığında seçilen konulara göre RAG (Retrieval-Augmented Generation) ile sorular üretilir.
+- LLM entegrasyonu: OpenAI veya Ollama API kullanarak gerçek sorular üretir (Mock mod da mevcut).
+- Vektör tabanlı anlamsal arama (Qdrant + sentence-transformers) ile ilgili içerik bulunur.
