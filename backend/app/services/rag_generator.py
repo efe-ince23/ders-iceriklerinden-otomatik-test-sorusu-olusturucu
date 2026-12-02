@@ -344,19 +344,11 @@ def generate_questions_rag(
         )
 
     except Exception as e:
-        # Fallback to mock on error
+        # Hata durumunda mock sorular üretme, hata ver
         print(f"Gemini API error: {e}")
         import traceback
         traceback.print_exc()
-        questions = _generate_mock_questions(context, count, difficulty, topic_titles)
-        return _validate_and_save_questions(
-            file_id,
-            topic_ids,
-            questions,
-            context,
-            difficulty,
-            topic_titles,
-        )
+        raise ValueError(f"Soru üretimi başarısız: {str(e)}. Lütfen tekrar deneyin.")
 
 
 def _validate_and_save_questions(
