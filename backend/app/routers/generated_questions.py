@@ -54,14 +54,35 @@ class TestResult(BaseModel):
 
 @router.get("/document/{document_id}", response_model=QuestionsListResponse)
 async def get_generated_questions(document_id: str) -> QuestionsListResponse:
-    """Get all generated questions for a document."""
-    try:
-        doc_uuid = uuid.UUID(document_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Geçersiz doküman ID formatı.",
-        )
+    """Get all generated questions for a document. Accepts both UUID and file_id."""
+    # file_id formatını kontrol et (32 hex karakter)
+    is_file_id = bool(document_id and len(document_id) == 32 and re.match(r'^[a-f0-9]+$', document_id))
+
+    doc_uuid: uuid.UUID | None = None
+
+    if is_file_id:
+        # file_id ile document id'yi bul
+        with engine.begin() as conn:
+            doc_result = conn.execute(
+                text("SELECT id FROM documents WHERE file_id = :file_id"),
+                {"file_id": document_id},
+            )
+            row = doc_result.fetchone()
+            if not row:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Doküman bulunamadı.",
+                )
+            doc_uuid = row[0]
+    else:
+        # UUID olarak dene
+        try:
+            doc_uuid = uuid.UUID(document_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Geçersiz doküman ID formatı.",
+            )
 
     with engine.begin() as conn:
         # Document bilgisi
@@ -133,14 +154,35 @@ async def get_generated_questions(document_id: str) -> QuestionsListResponse:
 
 @router.post("/document/{document_id}/test", response_model=TestResult)
 async def submit_test(document_id: str, submission: TestSubmission) -> TestResult:
-    """Submit test answers and get results."""
-    try:
-        doc_uuid = uuid.UUID(document_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Geçersiz doküman ID.",
-        )
+    """Submit test answers and get results. Accepts both UUID and file_id."""
+    # file_id formatını kontrol et (32 hex karakter)
+    is_file_id = bool(document_id and len(document_id) == 32 and re.match(r'^[a-f0-9]+$', document_id))
+
+    doc_uuid: uuid.UUID | None = None
+
+    if is_file_id:
+        # file_id ile document id'yi bul
+        with engine.begin() as conn:
+            doc_result = conn.execute(
+                text("SELECT id FROM documents WHERE file_id = :file_id"),
+                {"file_id": document_id},
+            )
+            row = doc_result.fetchone()
+            if not row:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Doküman bulunamadı.",
+                )
+            doc_uuid = row[0]
+    else:
+        # UUID olarak dene
+        try:
+            doc_uuid = uuid.UUID(document_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Geçersiz doküman ID.",
+            )
 
     if not submission.answers:
         raise HTTPException(
