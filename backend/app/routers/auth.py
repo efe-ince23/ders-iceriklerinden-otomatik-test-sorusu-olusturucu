@@ -1,0 +1,202 @@
+"""Authentication endpoints for user registration and login."""
+
+import hashlib
+import secrets
+import uuid
+from datetime import datetime, timezone, timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
+
+from sqlalchemy import text
+
+from app.db.session import engine
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+class RegisterRequest(BaseModel):
+    """User registration request."""
+    full_name: str
+    email: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    """User login request."""
+    email: str
+    password: str
+
+
+class UserResponse(BaseModel):
+    """User information response."""
+    id: str
+    full_name: str
+    email: str
+    role: str
+    created_at: str
+
+
+class AuthResponse(BaseModel):
+    """Authentication response with token."""
+    user: UserResponse
+    token: str
+
+
+def _hash_password(password: str) -> str:
+    """Hash password using SHA-256 (for demo - use bcrypt in production)."""
+    return hashlib.sha256(password.encode()).hexdigest()
+
+
+def _generate_token() -> str:
+    """Generate a random session token."""
+    return secrets.token_urlsafe(32)
+
+
+@router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+async def register(request: RegisterRequest) -> AuthResponse:
+    """Register a new user."""
+    # Check if email already exists
+    with engine.begin() as conn:
+        existing = conn.execute(
+            text("SELECT id FROM users WHERE email = :email"),
+            {"email": request.email.lower()}
+        ).fetchone()
+
+        if existing:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Bu e-posta adresi zaten kayıtlı."
+            )
+
+        # Create user
+        user_id = uuid.uuid4()
+        password_hash = _hash_password(request.password)
+
+        conn.execute(
+            text("""
+                INSERT INTO users (id, full_name, email, password_hash, role, created_at)
+                VALUES (:id, :full_name, :email, :hash, 'student', NOW() AT TIME ZONE 'utc')
+            """),
+            {
+                "id": user_id,
+                "full_name": request.full_name,
+                "email": request.email.lower(),
+                "hash": password_hash,
+            }
+        )
+
+        # Generate token
+        token = _generate_token()
+
+        # Store token (simple session - in production use Redis)
+        conn.execute(
+            text("""
+                INSERT INTO user_sessions (user_id, token, expires_at)
+                VALUES (:user_id, :token, NOW() AT TIME ZONE 'utc' + INTERVAL '7 days')
+            """),
+            {"user_id": user_id, "token": token}
+        )
+
+    return AuthResponse(
+        user=UserResponse(
+            id=str(user_id),
+            full_name=request.full_name,
+            email=request.email,
+            role="student",
+            created_at=datetime.now(timezone.utc).isoformat(),
+        ),
+        token=token
+    )
+
+
+@router.post("/login", response_model=AuthResponse)
+async def login(request: LoginRequest) -> AuthResponse:
+    """Login with email and password."""
+    with engine.begin() as conn:
+        # Find user
+        user = conn.execute(
+            text("SELECT id, full_name, email, password_hash, role FROM users WHERE email = :email"),
+            {"email": request.email.lower()}
+        ).fetchone()
+
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Geçersiz e-posta veya şifre."
+            )
+
+        # Verify password
+        password_hash = _hash_password(request.password)
+        if password_hash != user[3]:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Geçersiz e-posta veya şifre."
+            )
+
+        # Generate token
+        token = _generate_token()
+
+        # Store token
+        conn.execute(
+            text("""
+                INSERT INTO user_sessions (user_id, token, expires_at)
+                VALUES (:user_id, :token, NOW() AT TIME ZONE 'utc' + INTERVAL '7 days')
+                ON CONFLICT (user_id) DO UPDATE SET token = :token, expires_at = NOW() AT TIME ZONE 'utc' + INTERVAL '7 days'
+            """),
+            {"user_id": user[0], "token": token}
+        )
+
+    return AuthResponse(
+        user=UserResponse(
+            id=str(user[0]),
+            full_name=user[1],
+            email=user[2],
+            role=user[4],
+            created_at="",  # Will be filled from DB in production
+        ),
+        token=token
+    )
+
+
+@router.post("/logout")
+async def logout(token: str) -> dict:
+    """Logout by invalidating the token."""
+    with engine.begin() as conn:
+        conn.execute(
+            text("DELETE FROM user_sessions WHERE token = :token"),
+            {"token": token}
+        )
+
+    return {"status": "logged_out"}
+
+
+@router.get("/me", response_model=UserResponse)
+async def get_current_user(token: str) -> UserResponse:
+    """Get current user from token."""
+    with engine.begin() as conn:
+        # Find session
+        session = conn.execute(
+            text("""
+                SELECT u.id, u.full_name, u.email, u.role, u.created_at
+                FROM user_sessions s
+                JOIN users u ON s.user_id = u.id
+                WHERE s.token = :token AND s.expires_at > NOW() AT TIME ZONE 'utc'
+            """),
+            {"token": token}
+        ).fetchone()
+
+        if not session:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Geçersiz veya süresi dolmuş oturum."
+            )
+
+    return UserResponse(
+        id=str(session[0]),
+        full_name=session[1],
+        email=session[2],
+        role=session[3],
+        created_at=session[4].isoformat() if session[4] else "",
+    )

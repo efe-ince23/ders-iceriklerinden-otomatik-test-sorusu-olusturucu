@@ -1,14 +1,31 @@
-"""Database initialization helper."""
+"""Initialize database tables that don't exist in models."""
 
-from app.db import models  # noqa: F401
-from app.db.session import Base, engine
+from sqlalchemy import text
+
+from app.db.session import engine
 
 
-def init_db() -> None:
-    """Create all database tables if they do not exist."""
-    Base.metadata.create_all(bind=engine)
+def create_user_sessions_table():
+    """Create user_sessions table for authentication."""
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                id SERIAL PRIMARY KEY,
+                user_id UUID NOT NULL,
+                token VARCHAR(64) UNIQUE NOT NULL,
+                expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """))
+        conn.execute(text("""
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_token ON user_sessions(token)
+        """))
+        conn.execute(text("""
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id)
+        """))
+    print("user_sessions table created")
 
 
 if __name__ == "__main__":
-    init_db()
-    print("Database tables initialized successfully.")
+    create_user_sessions_table()

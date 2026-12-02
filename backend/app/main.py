@@ -5,7 +5,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routers import files, health, questions, topics, search, generated_questions
+from app.routers import auth, files, health, history, questions, topics, search, generated_questions
 
 DEFAULT_CORS_ORIGINS = [
     "http://localhost:5173",
@@ -40,3 +40,5 @@ app.include_router(questions.router)
 app.include_router(topics.router)
 app.include_router(search.router)
 app.include_router(generated_questions.router)
+app.include_router(auth.router)
+app.include_router(history.router)
