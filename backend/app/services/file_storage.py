@@ -1,11 +1,13 @@
 """Safe upload storage and validation for PDF, DOCX, and PPTX course files."""
 
 import json
+import traceback
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fastapi import HTTPException, UploadFile
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -180,26 +182,26 @@ def _save_document_to_db(record: StoredFileRecord) -> None:
         pass
 
 
-def _extract_and_save_topics(file_id: str, text: str, conn=None) -> None:
+def _extract_and_save_topics(file_id: str, extracted_text: str, conn=None) -> None:
     """Metinden konuları çıkar ve veritabanına kaydet."""
     try:
         from app.services.topic_extractor import (
             extract_topics_simple,
             generate_topic_summary,
         )
-        
-        topic_result = extract_topics_simple(text)
-        
+
+        topic_result = extract_topics_simple(extracted_text)
+
         if not topic_result.topics:
             return
-        
+
         # Ana document ID'yi bul
         if conn is None:
             conn = engine.begin()
             should_close = True
         else:
             should_close = False
-        
+
         try:
             doc_result = conn.execute(
                 text("SELECT id FROM documents WHERE file_id = :file_id"),
@@ -208,19 +210,19 @@ def _extract_and_save_topics(file_id: str, text: str, conn=None) -> None:
             doc_row = doc_result.fetchone()
             if not doc_row:
                 return
-            
+
             document_id = doc_row[0]
-            
+
             # Her konuyu kaydet
             for idx, topic in enumerate(topic_result.topics):
-                summary = generate_topic_summary(text, topic.title)
-                
+                summary = generate_topic_summary(extracted_text, topic.title)
+
                 conn.execute(
                     text("""
                         INSERT INTO topics (
                             id, document_id, title, summary, order_index, created_at
                         ) VALUES (
-                            gen_random_uuid(), :document_id, :title, :summary, 
+                            gen_random_uuid(), :document_id, :title, :summary,
                             :order_index, NOW() AT TIME ZONE 'utc'
                         )
                     """),
@@ -231,7 +233,7 @@ def _extract_and_save_topics(file_id: str, text: str, conn=None) -> None:
                         "order_index": idx,
                     },
                 )
-            
+
             if should_close:
                 conn.commit()
         finally:
@@ -242,25 +244,25 @@ def _extract_and_save_topics(file_id: str, text: str, conn=None) -> None:
         traceback.print_exc()
 
 
-def _create_embeddings(file_id: str, text: str, conn=None) -> None:
+def _create_embeddings(file_id: str, extracted_text: str, conn=None) -> None:
     """Metin chunk'larını oluştur ve embedding'leri kaydet."""
     try:
         from app.services.text_chunker import chunk_document
         from app.services.embedding import EmbeddingService
-        
+
         # Metni chunk'lara ayır
-        chunks = chunk_document(text, chunk_size=1000, chunk_overlap=200)
-        
+        chunks = chunk_document(extracted_text, chunk_size=1000, chunk_overlap=200)
+
         if not chunks:
             return
-        
+
         # Document ID'yi bul
         if conn is None:
             conn = engine.begin()
             should_close = True
         else:
             should_close = False
-        
+
         try:
             doc_result = conn.execute(
                 text("SELECT id FROM documents WHERE file_id = :file_id"),
@@ -269,14 +271,14 @@ def _create_embeddings(file_id: str, text: str, conn=None) -> None:
             doc_row = doc_result.fetchone()
             if not doc_row:
                 return
-            
+
             document_id = str(doc_row[0])
-            
+
             # Text chunk'ları kaydet
             for idx, chunk in enumerate(chunks):
                 conn.execute(
                     text("""
-                        INSERT INTO document_text_chunks 
+                        INSERT INTO document_text_chunks
                         (id, document_id, chunk_id, text, chunk_index, word_count, char_count, created_at)
                         VALUES (gen_random_uuid(), :doc_id, :chunk_id, :text, :idx, :words, :chars, NOW())
                     """),
@@ -289,7 +291,7 @@ def _create_embeddings(file_id: str, text: str, conn=None) -> None:
                         "chars": chunk.char_count,
                     },
                 )
-            
+
             # Embedding service ile vektörleri oluştur
             try:
                 service = EmbeddingService()
@@ -297,13 +299,13 @@ def _create_embeddings(file_id: str, text: str, conn=None) -> None:
             except Exception as e:
                 print(f"Embedding service hatası: {e}")
                 pass
-            
+
             if should_close:
                 conn.commit()
         finally:
             if should_close and hasattr(conn, 'close'):
                 conn.close()
-                
+
     except Exception as e:
         import traceback
         print(f"Embedding oluşturma hatası: {str(e)}")

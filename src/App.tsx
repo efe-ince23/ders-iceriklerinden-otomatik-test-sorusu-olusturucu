@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
-import { AlertCircle, ArrowRight, BookOpen, Check, FileText, GraduationCap, Loader2, Sparkles, UploadCloud, X } from 'lucide-react'
-import { ApiConnectionError, checkHealth, deleteUploadedFile, generateQuestions, getTopicsByDocument, selectTopicsForQuestions, uploadFile } from './services/api'
-import type { FileMetadata, GenerateQuestionsResponse, QuestionLevel, TopicResponse } from './services/api'
+import { AlertCircle, ArrowRight, BookOpen, Check, ChevronDown, ChevronUp, FileText, GraduationCap, Loader2, Sparkles, UploadCloud, X } from 'lucide-react'
+import { ApiConnectionError, checkHealth, deleteUploadedFile, generateQuestions, getQuestionsByDocument, getTopicsByDocument, selectTopicsForQuestions, uploadFile } from './services/api'
+import type { FileMetadata, GenerateQuestionsResponse, QuestionDetail, QuestionLevel, TopicResponse } from './services/api'
 
 const acceptedExtensions = ['.pdf', '.docx', '.pptx']
 const levels: QuestionLevel[] = ['Kolay', 'Orta', 'Zor']

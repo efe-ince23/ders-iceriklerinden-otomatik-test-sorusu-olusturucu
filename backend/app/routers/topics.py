@@ -240,49 +240,91 @@ async def select_topics_for_questions(
     document_id: str,
     topic_ids: list[str],
 ) -> dict:
-    """Validate selected topics for question generation."""
-    try:
-        document_uuid = uuid.UUID(document_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Geçersiz belge kimliği formatı.",
-        )
-    
+    """Validate selected topics for question generation. Accepts both UUID and file_id."""
+    print(f"DEBUG: document_id={document_id}, topic_ids={topic_ids}")
+
+    # file_id formatını kontrol et (32 hex karakter)
+    is_file_id = bool(document_id and len(document_id) == 32 and re.match(r'^[a-f0-9]+$', document_id))
+
+    document_uuid: uuid.UUID | None = None
+
+    if is_file_id:
+        # file_id ile document id'yi bul
+        with engine.begin() as conn:
+            doc_result = conn.execute(
+                text("SELECT id FROM documents WHERE file_id = :file_id"),
+                {"file_id": document_id},
+            )
+            row = doc_result.fetchone()
+            if not row:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Belge bulunamadı.",
+                )
+            document_uuid = row[0]
+    else:
+        # UUID olarak dene
+        try:
+            document_uuid = uuid.UUID(document_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Geçersiz belge kimliği formatı.",
+            )
+
     if not topic_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="En az bir konu seçmelisiniz.",
         )
-    
+
+    # UUID'leri doğrula
+    valid_uuids = []
+    for tid in topic_ids:
+        try:
+            valid_uuids.append(uuid.UUID(tid))
+        except ValueError:
+            print(f"DEBUG: Invalid UUID: {tid}")
+            continue
+
+    print(f"DEBUG: valid_uuids={valid_uuids}, document_uuid={document_uuid}")
+
     with engine.begin() as conn:
         # Konuların belgeye ait olduğunu doğrula
         result = conn.execute(
             text("""
-                SELECT COUNT(*) FROM topics 
+                SELECT COUNT(*) FROM topics
                 WHERE document_id = :doc_id AND id = ANY(:topic_ids)
             """),
-            {"doc_id": document_uuid, "topic_ids": [uuid.UUID(t) for t in topic_ids]},
+            {"doc_id": document_uuid, "topic_ids": valid_uuids},
         )
-        
+
         count = result.fetchone()[0]
-        if count != len(topic_ids):
+        print(f"DEBUG: count={count}, len(topic_ids)={len(topic_ids)}")
+
+        if count != len(valid_uuids):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Bazı konular bu belgeye ait değil.",
             )
-        
+
         # Seçilen konuların toplam soru potansiyelini kontrol et
         topics_result = conn.execute(
             text("""
-                SELECT title, character_count FROM topics 
+                SELECT title FROM topics
                 WHERE id = ANY(:topic_ids) ORDER BY order_index
             """),
-            {"topic_ids": [uuid.UUID(t) for t in topic_ids]},
+            {"topic_ids": valid_uuids},
         )
-        
-        total_chars = sum(row[1] or 0 for row in topics_result.fetchall())
-        
+
+        # Karakter sayısı için document'ın extracted_text'ini kullan
+        doc_result = conn.execute(
+            text("SELECT extracted_text FROM documents WHERE id = :doc_id"),
+            {"doc_id": document_uuid},
+        )
+        doc_row = doc_result.fetchone()
+        total_chars = len(doc_row[0] or "") if doc_row else 0
+
         return {
             "status": "valid",
             "document_id": document_id,
