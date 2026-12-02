@@ -23,3 +23,51 @@
 
 @media(max-width:640px){.page-shell{padding:0 18px}.topbar{height:68px}.topbar-note{font-size:10px}.hero{padding:48px 0 27px}.hero h1{font-size:38px;letter-spacing:-1.7px}.hero-copy{font-size:13px;max-width:360px}.workspace{padding:22px 18px 18px}.dropzone{padding:16px;gap:10px}.upload-icon{width:38px;height:38px}.upload-copy strong{font-size:11px}.upload-copy span{font-size:10px}.choose-button{padding:0 9px;font-size:10px}.options-grid{grid-template-columns:1fr;gap:17px}.level-select button{font-size:11px}.create-button{gap:6px}.button-detail{font-size:9px}.size-hint{font-size:9px}}
 @media(max-width:390px){.topbar-note{display:none}.hero h1{font-size:34px}.workspace{padding-left:15px;padding-right:15px}.upload-copy span{max-width:115px}.file-hint{gap:5px}.file-hint>span:first-child{font-size:9px}}
+
+/* Test Container Styles */
+.test-container{margin-top:24px;padding:20px;border:1px solid #e6e8f2;border-radius:12px;background:#fafbfc}
+.test-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.test-title{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;color:#34394c}
+.test-reset-button{display:flex;align-items:center;gap:6px;background:transparent;border:1px solid #e2e3ec;border-radius:6px;padding:6px 10px;font-size:11px;color:#6b7085;cursor:pointer;transition:.14s}
+.test-reset-button:hover:not(:disabled){background:#f0effc;border-color:#d4d5e0}
+.test-reset-button:disabled{opacity:.5;cursor:not-allowed}
+.test-loading{display:flex;align-items:center;justify-content:center;gap:10px;padding:32px;color:#8a8fa0;font-size:12px}
+.test-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:32px;color:#8a8fa0;font-size:12px}
+.test-questions{display:flex;flex-direction:column;gap:20px}
+.test-question{padding:16px;border:1px solid #e6e8f2;border-radius:10px;background:#fff}
+.question-number{font-size:11px;font-weight:700;color:#7164d8;margin-bottom:8px}
+.question-text{font-size:13px;color:#3a4055;line-height:1.6;margin-bottom:16px}
+.question-options{display:flex;flex-direction:column;gap:8px}
+.option-label{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #e6e8f2;border-radius:8px;background:#fafbfc;cursor:pointer;transition:.14s}
+.option-label:hover:not(.selected):not(.correct):not(.wrong){border-color:#dcd9f6;background:#faf9ff}
+.option-label.selected{border-color:#7164d8;background:#f5f3ff}
+.option-label.correct{border-color:#60c69b;background:#f0fff4}
+.option-label.wrong{border-color:#d96b59;background:#fff5f0}
+.option-label input{flex:none;accent-color:#7164d8}
+.option-label-text{display:flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;background:#e6e8f2;color:#6b7085;font-size:11px;font-weight:700}
+.option-label.selected .option-label-text{background:#7164d8;color:#fff}
+.option-label.correct .option-label-text{background:#60c69b;color:#fff}
+.option-label.wrong .option-label-text{background:#d96b59;color:#fff}
+.option-text{font-size:12px;color:#3a4055;flex:1}
+.check-icon{margin-left:auto;color:#60c69b}
+.question-explanation{margin-top:12px;padding:10px;background:#f8f9fc;border-radius:6px;font-size:11px;color:#6b7085;line-height:1.5}
+.question-explanation strong{color:#34394c}
+.submit-test-button{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:20px;padding:12px;border:none;border-radius:8px;background:#7164d8;color:#fff;font-size:13px;font-weight:600;cursor:pointer;transition:.14s}
+.submit-test-button:hover:not(:disabled){background:#6555da}
+.submit-test-button:disabled{opacity:.5;cursor:not-allowed}
+.test-result{margin-top:20px;padding:20px;border:1px solid #e6e8f2;border-radius:10px;background:#fff}
+.result-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.result-header h3{margin:0;font-size:14px;font-weight:700;color:#34394c}
+.result-grade{padding:6px 12px;border-radius:8px;font-size:13px;font-weight:700;color:#fff}
+.result-grade.mükemmel{background:#60c69b}
+.result-grade.İyi{background:#7164d8}
+.result-grade.orta{background:#eab308}
+.result-grade.başarısız{background:#d96b59}
+.result-stats{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px}
+.stat{display:flex;flex-direction:column;align-items:center;padding:12px;border-radius:8px;background:#fafbfc}
+.stat-label{font-size:10px;color:#8a8fa0;margin-bottom:4px}
+.stat-value{font-size:16px;font-weight:700;color:#34394c}
+.stat.correct .stat-value{color:#60c69b}
+.stat.wrong .stat-value{color:#d96b59}
+.stat.blank .stat-value{color:#eab308}
+.stat.score .stat-value{color:#7164d8}

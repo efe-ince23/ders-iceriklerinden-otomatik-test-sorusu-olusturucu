@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
-import { AlertCircle, ArrowRight, BookOpen, Check, ChevronDown, ChevronUp, FileText, GraduationCap, Loader2, Sparkles, UploadCloud, X } from 'lucide-react'
-import { ApiConnectionError, checkHealth, deleteUploadedFile, generateQuestions, getQuestionsByDocument, getTopicsByDocument, selectTopicsForQuestions, uploadFile } from './services/api'
-import type { FileMetadata, GenerateQuestionsResponse, QuestionDetail, QuestionLevel, TopicResponse } from './services/api'
+import { AlertCircle, ArrowRight, BookOpen, Check, ChevronDown, ChevronUp, FileText, GraduationCap, Loader2, Sparkles, UploadCloud, X, RotateCcw } from 'lucide-react'
+import { ApiConnectionError, checkHealth, deleteUploadedFile, generateQuestions, getQuestionsByDocument, getTopicsByDocument, selectTopicsForQuestions, submitTest, uploadFile } from './services/api'
+import type { FileMetadata, GenerateQuestionsResponse, QuestionDetail, QuestionLevel, TestResult, TopicResponse } from './services/api'
 
 const acceptedExtensions = ['.pdf', '.docx', '.pptx']
 const levels: QuestionLevel[] = ['Kolay', 'Orta', 'Zor']
@@ -40,6 +40,11 @@ function App() {
   const [selectedTopics, setSelectedTopics] = useState<Set<string>>(new Set())
   const [topicsLoading, setTopicsLoading] = useState(false)
   const [showTopicSelector, setShowTopicSelector] = useState(false)
+  const [questions, setQuestions] = useState<QuestionDetail[]>([])
+  const [answers, setAnswers] = useState<Record<string, number>>({})
+  const [showTest, setShowTest] = useState(false)
+  const [testResult, setTestResult] = useState<TestResult | null>(null)
+  const [loadingQuestions, setLoadingQuestions] = useState(false)
 
   const refreshHealth = useCallback(() => {
     healthControllerRef.current?.abort()
@@ -224,7 +229,7 @@ function App() {
       if (uploadedFile) {
         await selectTopicsForQuestions(uploadedFile.file_id, Array.from(selectedTopics))
       }
-      
+
       const response = await generateQuestions(
         uploadedFile ? { fileId: uploadedFile.file_id } : { file },
         count,
@@ -234,6 +239,11 @@ function App() {
       setUploadedFile(response.file)
       setResult(response)
       setNotice({ type: 'success', text: response.message })
+
+      // Soruları yükle
+      if (uploadedFile) {
+        await loadQuestions(uploadedFile.file_id)
+      }
     } catch (error: unknown) {
       setResult(null)
       if (error instanceof ApiConnectionError) {
@@ -246,6 +256,50 @@ function App() {
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const loadQuestions = async (documentId: string) => {
+    setLoadingQuestions(true)
+    try {
+      const response = await getQuestionsByDocument(documentId)
+      setQuestions(response.questions)
+      setShowTest(true)
+      setAnswers({})
+      setTestResult(null)
+    } catch (error: unknown) {
+      setNotice({ type: 'error', text: 'Sorular yüklenemedi.' })
+    } finally {
+      setLoadingQuestions(false)
+    }
+  }
+
+  const handleAnswerSelect = (questionId: string, optionIndex: number) => {
+    setAnswers(prev => ({ ...prev, [questionId]: optionIndex }))
+  }
+
+  const handleSubmitTest = async () => {
+    if (!uploadedFile) return
+
+    setSubmitting(true)
+    try {
+      const answerList = Object.entries(answers).map(([questionId, selectedOption]) => ({
+        question_id: questionId,
+        selected_option: selectedOption,
+      }))
+
+      const result = await submitTest(uploadedFile.file_id, answerList)
+      setTestResult(result)
+      setNotice({ type: 'success', text: `Test tamamlandı! Puan: ${result.score}% - ${result.grade}` })
+    } catch (error: unknown) {
+      setNotice({ type: 'error', text: 'Test gönderilemedi.' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleResetTest = () => {
+    setAnswers({})
+    setTestResult(null)
   }
 
   const statusLabel =
@@ -414,6 +468,133 @@ function App() {
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Test Çözme Ekranı */}
+        {showTest && (
+          <div className="test-container">
+            <div className="test-header">
+              <div className="test-title">
+                <GraduationCap size={20} />
+                <span>Test: {uploadedFile?.filename}</span>
+              </div>
+              {!testResult && (
+                <button
+                  className="test-reset-button"
+                  type="button"
+                  onClick={handleResetTest}
+                  disabled={Object.keys(answers).length === 0}
+                >
+                  <RotateCcw size={16} />
+                  Sıfırla
+                </button>
+              )}
+            </div>
+
+            {loadingQuestions ? (
+              <div className="test-loading">
+                <Loader2 className="spin" size={24} />
+                <span>Sorular yükleniyor...</span>
+              </div>
+            ) : questions.length === 0 ? (
+              <div className="test-empty">
+                <FileText size={32} />
+                <p>Henüz soru üretilmedi.</p>
+              </div>
+            ) : (
+              <div className="test-questions">
+                {questions.map((q, idx) => (
+                  <div key={q.id} className="test-question">
+                    <div className="question-number">Soru {idx + 1}</div>
+                    <div className="question-text">{q.question_text}</div>
+                    <div className="question-options">
+                      {q.options.map((opt, optIdx) => {
+                        const isSelected = answers[q.id] === optIdx
+                        const isCorrect = testResult && opt.is_correct
+                        const isWrong = testResult && isSelected && !opt.is_correct
+
+                        return (
+                          <label
+                            key={opt.id}
+                            className={`option-label ${isSelected ? 'selected' : ''} ${isCorrect ? 'correct' : ''} ${isWrong ? 'wrong' : ''}`}
+                          >
+                            <input
+                              type="radio"
+                              name={`question-${q.id}`}
+                              checked={isSelected}
+                              onChange={() => handleAnswerSelect(q.id, optIdx)}
+                              disabled={!!testResult}
+                            />
+                            <span className="option-label-text">{opt.label}</span>
+                            <span className="option-text">{opt.text}</span>
+                            {testResult && opt.is_correct && <Check size={16} className="check-icon" />}
+                          </label>
+                        )
+                      })}
+                    </div>
+                    {testResult && q.explanation && (
+                      <div className="question-explanation">
+                        <strong>Açıklama:</strong> {q.explanation}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!testResult && questions.length > 0 && (
+              <button
+                className="submit-test-button"
+                type="button"
+                disabled={Object.keys(answers).length !== questions.length || submitting}
+                onClick={handleSubmitTest}
+              >
+                {submitting ? <Loader2 className="spin" size={17} /> : <Check size={17} />}
+                {submitting ? 'Gönderiliyor...' : 'Testi Tamamla'}
+              </button>
+            )}
+
+            {testResult && (
+              <div className="test-result">
+                <div className="result-header">
+                  <h3>Test Sonucu</h3>
+                  <div className={`result-grade ${testResult.grade.toLowerCase()}`}>
+                    {testResult.grade}
+                  </div>
+                </div>
+                <div className="result-stats">
+                  <div className="stat">
+                    <span className="stat-label">Toplam Soru</span>
+                    <span className="stat-value">{testResult.total_questions}</span>
+                  </div>
+                  <div className="stat correct">
+                    <span className="stat-label">Doğru</span>
+                    <span className="stat-value">{testResult.correct_count}</span>
+                  </div>
+                  <div className="stat wrong">
+                    <span className="stat-label">Yanlış</span>
+                    <span className="stat-value">{testResult.wrong_count}</span>
+                  </div>
+                  <div className="stat blank">
+                    <span className="stat-label">Boş</span>
+                    <span className="stat-value">{testResult.blank_count}</span>
+                  </div>
+                  <div className="stat score">
+                    <span className="stat-label">Puan</span>
+                    <span className="stat-value">{testResult.score}%</span>
+                  </div>
+                </div>
+                <button
+                  className="submit-test-button"
+                  type="button"
+                  onClick={handleResetTest}
+                >
+                  <RotateCcw size={17} />
+                  Tekrar Çöz
+                </button>
+              </div>
+            )}
           </div>
         )}
         <p className="privacy-note">Dosyanız işlenmek üzere yerel FastAPI sunucusuna güvenli şekilde iletilir.</p>
