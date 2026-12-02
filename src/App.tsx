@@ -52,6 +52,7 @@ function App() {
   const [authEmail, setAuthEmail] = useState('')
   const [authPassword, setAuthPassword] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
+  const [authError, setAuthError] = useState<string | null>(null)
   const [showHistory, setShowHistory] = useState(false)
   const [history, setHistory] = useState<TestHistoryResponse | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -92,14 +93,15 @@ function App() {
 
   const handleAuthSubmit = async () => {
     if (!authEmail || !authPassword) {
-      setNotice({ type: 'error', text: 'E-posta ve şifre gereklidir.' })
+      setAuthError('E-posta ve şifre gereklidir.')
       return
     }
     if (authMode === 'register' && authFullName.trim().length < 2) {
-      setNotice({ type: 'error', text: 'Lütfen adınızı ve soyadınızı girin.' })
+      setAuthError('Lütfen adınızı ve soyadınızı girin.')
       return
     }
     setAuthLoading(true)
+    setAuthError(null)
     try {
       const response = authMode === 'login'
         ? await loginUser(authEmail, authPassword)
@@ -111,6 +113,7 @@ function App() {
       setNotice({ type: 'success', text: `Hoş geldiniz, ${response.user.full_name}!` })
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Giriş işlemi başarısız.'
+      setAuthError(message)
       setNotice({ type: 'error', text: message })
     } finally {
       setAuthLoading(false)
@@ -805,6 +808,7 @@ function App() {
               onChange={(e) => setAuthPassword(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void handleAuthSubmit() }}
             />
+            {authError && <div className="auth-error">{authError}</div>}
             <button className="create-button" type="button" disabled={authLoading} onClick={() => void handleAuthSubmit()}>
               {authLoading ? <Loader2 className="spin" size={17} /> : <LogIn size={17} />}
               {authMode === 'login' ? 'Giriş Yap' : 'Hesap Oluştur'}

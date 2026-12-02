@@ -180,22 +180,39 @@ async def login(request: LoginRequest) -> AuthResponse:
                 detail="Geçersiz e-posta veya şifre."
             )
 
-        # Verify password
-        if not _verify_password(request.password, user[3]):
+        # Verify password (PBKDF2; eski SHA256 hash'leri de kabul et)
+        password_ok = _verify_password(request.password, user[3])
+        legacy_ok = False
+        if not password_ok and "$" not in user[3]:
+            # Eski format: düz SHA256 hex digest
+            legacy_ok = hmac.compare_digest(
+                hashlib.sha256(request.password.encode()).hexdigest(), user[3]
+            )
+        if not (password_ok or legacy_ok):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Geçersiz e-posta veya şifre."
             )
 
+        # Eski hash'i PBKDF2 ile değiştir (şeffaf yükseltme)
+        if legacy_ok:
+            conn.execute(
+                text("UPDATE users SET password_hash = :h WHERE id = :id"),
+                {"h": _hash_password(request.password), "id": user[0]},
+            )
+
         # Generate token
         token = _generate_token()
 
-        # Store token
+        # Store token (eski oturumları temizle, yenisini ekle)
+        conn.execute(
+            text("DELETE FROM user_sessions WHERE user_id = :user_id"),
+            {"user_id": user[0]},
+        )
         conn.execute(
             text("""
                 INSERT INTO user_sessions (user_id, token, expires_at)
                 VALUES (:user_id, :token, NOW() AT TIME ZONE 'utc' + INTERVAL '7 days')
-                ON CONFLICT (user_id) DO UPDATE SET token = :token, expires_at = NOW() AT TIME ZONE 'utc' + INTERVAL '7 days'
             """),
             {"user_id": user[0], "token": token}
         )
