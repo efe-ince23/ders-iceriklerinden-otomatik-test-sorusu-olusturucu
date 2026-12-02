@@ -258,16 +258,6 @@ function App() {
     setSubmitting(true)
     setNotice(null)
     try {
-      // Seçilen konuları backend'e bildir (varsa)
-      if (uploadedFile && selectedTopics.size > 0) {
-        try {
-          await selectTopicsForQuestions(uploadedFile.file_id, Array.from(selectedTopics))
-        } catch (e) {
-          // Topic selection hatası kritik değil, devam et
-          console.log('Topic selection error (ignored):', e)
-        }
-      }
-
       const response = await generateQuestions(
         uploadedFile ? { fileId: uploadedFile.file_id } : { file },
         count,
