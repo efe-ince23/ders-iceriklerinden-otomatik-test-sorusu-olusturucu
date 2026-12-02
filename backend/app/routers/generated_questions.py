@@ -1,5 +1,6 @@
 """Endpoints for managing generated questions and taking tests."""
 
+import re
 import uuid
 from typing import Annotated
 
