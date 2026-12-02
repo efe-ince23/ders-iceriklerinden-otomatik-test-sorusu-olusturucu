@@ -1,5 +1,6 @@
 """Topic and subtitle extraction from document text using NLP and pattern matching."""
 
+import os
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -279,7 +280,7 @@ def extract_topics_simple(text: str, use_hierarchy: bool = True) -> TopicExtract
 def extract_topics_ai(
     text: str,
     api_key: Optional[str] = None,
-    model: str = "gemini-2.0-flash",
+    model: str | None = None,
     max_topics: int = 10,
 ) -> TopicExtractionResult:
     """
@@ -344,6 +345,7 @@ METİN:
 
 JSON:"""
 
+        model = model or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         response = client.models.generate_content(
             model=model,
             contents=prompt,

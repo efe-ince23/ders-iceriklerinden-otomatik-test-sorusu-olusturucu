@@ -1,9 +1,11 @@
 """Authentication endpoints for user registration and login."""
 
 import hashlib
+import hmac
+import os
 import secrets
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, status
@@ -44,9 +46,48 @@ class AuthResponse(BaseModel):
     token: str
 
 
+_PBKDF2_ITERATIONS = 200_000
+
+
 def _hash_password(password: str) -> str:
-    """Hash password using SHA-256 (for demo - use bcrypt in production)."""
-    return hashlib.sha256(password.encode()).hexdigest()
+    """Hash password using PBKDF2-HMAC-SHA256 with a random salt."""
+    salt = os.urandom(16).hex()
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), bytes.fromhex(salt), _PBKDF2_ITERATIONS
+    ).hex()
+    return f"pbkdf2${_PBKDF2_ITERATIONS}${salt}${digest}"
+
+
+def _verify_password(password: str, stored: str) -> bool:
+    """Verify a password against a stored PBKDF2 hash."""
+    try:
+        scheme, iterations, salt, digest = stored.split("$")
+        if scheme != "pbkdf2":
+            return False
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), bytes.fromhex(salt), int(iterations)
+        ).hex()
+        return hmac.compare_digest(candidate, digest)
+    except (ValueError, AttributeError):
+        return False
+
+
+def get_user_id_from_token(token: str | None) -> uuid.UUID | None:
+    """Resolve a session token to a user id; returns None if invalid/expired."""
+    if not token:
+        return None
+    try:
+        with engine.begin() as conn:
+            row = conn.execute(
+                text("""
+                    SELECT s.user_id FROM user_sessions s
+                    WHERE s.token = :token AND s.expires_at > NOW() AT TIME ZONE 'utc'
+                """),
+                {"token": token},
+            ).fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
 
 
 def _generate_token() -> str:
@@ -57,6 +98,18 @@ def _generate_token() -> str:
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 async def register(request: RegisterRequest) -> AuthResponse:
     """Register a new user."""
+    # Validate input
+    if len(request.password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Şifre en az 6 karakter olmalıdır.",
+        )
+    if not request.email or "@" not in request.email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Geçerli bir e-posta adresi girin.",
+        )
+
     # Check if email already exists
     with engine.begin() as conn:
         existing = conn.execute(
@@ -128,8 +181,7 @@ async def login(request: LoginRequest) -> AuthResponse:
             )
 
         # Verify password
-        password_hash = _hash_password(request.password)
-        if password_hash != user[3]:
+        if not _verify_password(request.password, user[3]):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Geçersiz e-posta veya şifre."

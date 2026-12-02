@@ -34,8 +34,9 @@ class QuestionGenerationResult:
 
 def _get_llm_client():
     """
-    Get LLM client (Gemini, OpenAI, Ollama, or fallback to mock).
+    Get LLM client (Gemini, OpenAI, or Ollama).
     Returns a dict with 'type' and 'client' keys.
+    Raises error if no LLM is available.
     """
     # Try Gemini first (Google) - Yeni google-genai SDK
     gemini_key = os.getenv("GEMINI_API_KEY")
@@ -66,7 +67,8 @@ def _get_llm_client():
     except Exception:
         pass
 
-    return {"type": "mock", "client": None}
+    # Hiçbir LLM yok - hata ver
+    raise ValueError("AI servisi bulunamadı. Lütfen GEMINI_API_KEY ayarını kontrol edin.")
 
 
 def _build_prompt(
@@ -115,8 +117,9 @@ Lütfen TAM OLARAK {count} adet {difficulty} seviyesinde çoktan seçmeli soru h
     return prompt
 
 
-def _call_gemini(client, prompt: str, model: str = "gemini-2.0-flash", max_tokens: int = 4000) -> str:
+def _call_gemini(client, prompt: str, model: str | None = None, max_tokens: int = 4000) -> str:
     """Call Google Gemini API using new google-genai SDK."""
+    model = model or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     try:
         response = client.models.generate_content(
             model=model,
@@ -169,80 +172,37 @@ def _call_ollama(base_url: str, prompt: str, model: str = "llama3.2") -> str:
     raise Exception(f"Ollama error: {response.status_code}")
 
 
-def _generate_mock_questions(
-    context: str,
-    count: int,
-    difficulty: str,
-    topics: list[str],
-) -> list[GeneratedQuestion]:
-    """Generate mock questions from actual context when no LLM is available."""
-    import re
-
-    questions = []
-
-    # Context'ten cümleleri ve anahtar kelimeleri çıkar
-    sentences = re.split(r'[.!?]+', context)
-    sentences = [s.strip() for s in sentences if len(s.strip()) > 20]
-
-    # Anahtar kelimeleri bul
-    words = re.findall(r'\b[A-ZĞÜŞİÖÇ][a-zğüşöçıı]+', context)
-    key_terms = list(set(words))[:10]  # İlk 10 benzersiz kelime
-
-    topic_name = topics[0] if topics else "Genel"
-
-    for i in range(min(count, min(len(sentences), len(key_terms)))):
-        sentence = sentences[i % len(sentences)]
-        term = key_terms[i % len(key_terms)]
-
-        # Soru metni oluştur
-        question_text = f"{difficulty} seviye soru {i+1}: {topic_name} konusundaki '{term}' hakkında doğru ifade hangisidir?"
-
-        # Seçenekleri oluştur (bir doğru, üç yanlış)
-        options = [
-            f"{term} {sentence[:30]}...",
-            f"{term} ile ilgili olmayan ifade",
-            f"{key_terms[(i+1) % len(key_terms)]} kavramı",
-            f"{key_terms[(i+2) % len(key_terms)]} terimi",
-        ]
-
-        # Karıştır
-        import random
-        random.shuffle(options)
-        correct_answer = options.index(f"{term} {sentence[:30]}...")
-
-        questions.append(GeneratedQuestion(
-            question_text=question_text,
-            options=options,
-            correct_answer=correct_answer,
-            difficulty=difficulty,
-            explanation=f"Doğru cevap: {options[correct_answer]}. Bu soru gerçek içerikten otomatik oluşturulmuştur.",
-            source_topic=topic_name,
-        ))
-
-    return questions
-
-
 def _parse_llm_response(response_text: str) -> list[dict]:
     """Parse LLM response to extract questions."""
     import json
     import re
 
-    # Try to find JSON in response (including markdown code blocks)
-    json_patterns = [
-        r'```json\s*(\{[\s\S]*?\})\s*```',
-        r'```\s*(\{[\s\S]*?\})\s*```',
-        r'(\{[\s\S]*?"questions"[\s\S]*?\})',
-    ]
+    # 1) Önce tüm metni JSON olarak dene (en güvenilir yol)
+    stripped = response_text.strip()
+    if stripped.startswith("{") or stripped.startswith("```"):
+        try:
+            data = json.loads(stripped)
+            return data.get("questions", [])
+        except json.JSONDecodeError:
+            pass
 
-    for pattern in json_patterns:
-        json_match = re.search(pattern, response_text)
-        if json_match:
-            try:
-                json_str = json_match.group(1) if json_match.groups() else json_match.group()
-                data = json.loads(json_str)
-                return data.get("questions", [])
-            except json.JSONDecodeError:
-                continue
+    # 2) Markdown code block içindeki JSON'u dene
+    block_match = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", response_text)
+    if block_match:
+        try:
+            data = json.loads(block_match.group(1))
+            return data.get("questions", [])
+        except json.JSONDecodeError:
+            pass
+
+    # 3) "questions" içeren en dış JSON objesini greedy olarak yakala
+    greedy_match = re.search(r'(\{[\s\S]*"questions"[\s\S]*\})', response_text)
+    if greedy_match:
+        try:
+            data = json.loads(greedy_match.group(1))
+            return data.get("questions", [])
+        except json.JSONDecodeError:
+            pass
 
     return []
 
@@ -290,8 +250,8 @@ def generate_questions_rag(
 
     # 5. LLM'i çağır
     try:
-        # max_tokens'i soru sayısına göre ayarla (soru başına ~200 token)
-        max_tokens = count * 200 + 1000
+        # max_tokens'i soru sayısına göre ayarla (thinking modeller için geniş pay)
+        max_tokens = min(count * 1000 + 4000, 30000)
 
         if llm["type"] == "gemini":
             response_text = _call_gemini(llm["client"], prompt, max_tokens=max_tokens)
@@ -300,38 +260,36 @@ def generate_questions_rag(
         elif llm["type"] == "ollama":
             response_text = _call_ollama(llm["client"], prompt)
         else:
-            # Mock mode
-            questions = _generate_mock_questions(context, count, difficulty, topic_titles)
-            # Doğrula ve kaydet
-            return _validate_and_save_questions(
-                file_id,
-                topic_ids,
-                questions,
-                context,
-                difficulty,
-                topic_titles,
-            )
+            # Hiçbir LLM yok - hata ver
+            raise ValueError("AI servisi bulunamadı. Lütfen GEMINI_API_KEY ayarını kontrol edin.")
 
         # 6. Parse et
         raw_questions = _parse_llm_response(response_text)
 
         if not raw_questions:
             # JSON parse başarısız - hata ver
-            raise ValueError("Gemini AI'dan geçerli soru formatı alınamadı. Lütfen tekrar deneyin.")
+            raise ValueError("AI'dan geçerli soru formatı alınamadı. Lütfen tekrar deneyin.")
         else:
-            # Kesin olarak istenen sayıda soru al
+            # Kesin olarak istenen sayıda soru al ve formatı kontrol et
             raw_questions = raw_questions[:count]
-            questions = [
-                GeneratedQuestion(
-                    question_text=q.get("question", ""),
+            questions = []
+            for i, q in enumerate(raw_questions):
+                # Soru metni formatını düzelt
+                question_text = q.get("question", "").strip()
+                # "Orta seviye soru X:" gibi prefix'leri kaldır
+                if "seviye soru" in question_text.lower():
+                    parts = question_text.split(":", 1)
+                    if len(parts) > 1:
+                        question_text = parts[1].strip()
+
+                questions.append(GeneratedQuestion(
+                    question_text=question_text,
                     options=q.get("options", ["A", "B", "C", "D"]),
                     correct_answer=q.get("correct", 0),
                     difficulty=difficulty,
                     explanation=q.get("explanation", ""),
                     source_topic=topic_titles[0] if topic_titles else "Genel",
-                )
-                for q in raw_questions
-            ]
+                ))
 
         # 7. Doğrula ve kaydet
         return _validate_and_save_questions(
@@ -344,7 +302,7 @@ def generate_questions_rag(
         )
 
     except Exception as e:
-        # Hata durumunda mock sorular üretme, hata ver
+        # Hata durumunda hata ver, mock soru üretme
         print(f"Gemini API error: {e}")
         import traceback
         traceback.print_exc()
@@ -412,12 +370,12 @@ def _validate_and_save_questions(
 
     # Save to database
     if valid_questions:
-        saved_ids = save_generated_questions(file_id, valid_questions, difficulty)
+        saved_ids = save_generated_questions(file_id, valid_questions, difficulty, topic_ids)
         print(f"Saved {len(saved_ids)} validated questions to database")
     else:
         print("No questions passed validation, using all questions as fallback")
         valid_questions = questions
-        save_generated_questions(file_id, valid_questions, difficulty)
+        save_generated_questions(file_id, valid_questions, difficulty, topic_ids)
 
     return QuestionGenerationResult(
         questions=valid_questions,

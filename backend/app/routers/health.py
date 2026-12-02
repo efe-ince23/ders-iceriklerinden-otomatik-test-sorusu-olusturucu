@@ -16,9 +16,9 @@ async def health_check() -> HealthResponse:
     # Qdrant health check
     vector_store = "unknown"
     try:
-        from app.services.qdrant_manager import get_qdrant_manager
-        manager = get_qdrant_manager()
-        manager.get_collection_info("documents")
+        from app.services.qdrant_manager import get_document_store
+        store = get_document_store()
+        store.get_stats()
         vector_store = "connected"
     except Exception:
         vector_store = "disconnected"

@@ -244,6 +244,7 @@ class TestResult(Base):
     wrong_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     blank_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    grade: Mapped[str | None] = mapped_column(String(32), nullable=True)
     answers_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 

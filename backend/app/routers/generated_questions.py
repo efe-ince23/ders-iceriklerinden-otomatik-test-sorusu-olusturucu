@@ -1,5 +1,6 @@
 """Endpoints for managing generated questions and taking tests."""
 
+import json
 import re
 import uuid
 from typing import Annotated
@@ -41,6 +42,7 @@ class AnswerSubmission(BaseModel):
 class TestSubmission(BaseModel):
     """Complete test submission."""
     answers: list[AnswerSubmission]
+    token: str | None = None
 
 
 class TestResult(BaseModel):
@@ -191,6 +193,10 @@ async def submit_test(document_id: str, submission: TestSubmission) -> TestResul
             detail="En az bir cevap göndermelisiniz.",
         )
 
+    # Token varsa kullanıcıyı çöz (test sonuçlarını kullanıcıya bağla)
+    from app.routers.auth import get_user_id_from_token
+    user_id = get_user_id_from_token(submission.token)
+
     with engine.begin() as conn:
         # Get all questions and correct answers
         questions_result = conn.execute(
@@ -248,6 +254,68 @@ async def submit_test(document_id: str, submission: TestSubmission) -> TestResul
             grade = "Orta"
         else:
             grade = "Başarısız"
+
+        # Test oturumu kaydı oluştur
+        doc_row = conn.execute(
+            text("SELECT filename FROM documents WHERE id = :doc_id"),
+            {"doc_id": doc_uuid},
+        ).fetchone()
+        filename = doc_row[0] if doc_row else "Test"
+
+        difficulty_row = conn.execute(
+            text("SELECT difficulty FROM questions WHERE document_id = :doc_id LIMIT 1"),
+            {"doc_id": doc_uuid},
+        ).fetchone()
+        difficulty = difficulty_row[0] if difficulty_row else "Orta"
+
+        test_id = uuid.uuid4()
+        conn.execute(
+            text("""
+                INSERT INTO tests (id, user_id, document_id, title, difficulty, question_count, created_at)
+                VALUES (:id, :user_id, :doc_id, :title, :difficulty, :qcount, NOW() AT TIME ZONE 'utc')
+            """),
+            {
+                "id": test_id,
+                "user_id": user_id,
+                "doc_id": doc_uuid,
+                "title": f"{filename} - {difficulty}",
+                "difficulty": difficulty,
+                "qcount": len(question_map),
+            },
+        )
+
+        # Test-soru bağlantılarını kaydet
+        for idx, q_id in enumerate(question_map.keys()):
+            conn.execute(
+                text("""
+                    INSERT INTO test_questions (id, test_id, question_id, order_index)
+                    VALUES (gen_random_uuid(), :test_id, :question_id, :idx)
+                    ON CONFLICT (test_id, question_id) DO NOTHING
+                """),
+                {"test_id": test_id, "question_id": uuid.UUID(q_id), "idx": idx},
+            )
+
+        # Sonucu kaydet
+        conn.execute(
+            text("""
+                INSERT INTO test_results
+                (id, test_id, user_id, total_questions, correct_count, wrong_count,
+                 blank_count, score, grade, answers_json, completed_at)
+                VALUES (gen_random_uuid(), :test_id, :user_id, :total, :correct, :wrong,
+                        :blank, :score, :grade, CAST(:answers AS json), NOW() AT TIME ZONE 'utc')
+            """),
+            {
+                "test_id": test_id,
+                "user_id": user_id,
+                "total": total,
+                "correct": correct,
+                "wrong": wrong,
+                "blank": blank,
+                "score": round(score, 1),
+                "grade": grade,
+                "answers": json.dumps([a.model_dump() for a in submission.answers], ensure_ascii=False),
+            },
+        )
 
         return TestResult(
             total_questions=total,

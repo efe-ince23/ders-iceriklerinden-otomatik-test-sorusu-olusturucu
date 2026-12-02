@@ -57,7 +57,7 @@ class QdrantManager:
                 api_key=api_key,
                 timeout=30,
             )
-            print(f"✓ Qdrant connected at {host}:{port}")
+            print(f"[OK] Qdrant connected at {host}:{port}")
         except Exception as e:
             raise RuntimeError(f"Failed to connect to Qdrant: {e}")
 
@@ -72,7 +72,7 @@ class QdrantManager:
             # Check if collection exists
             try:
                 self.client.get_collection(collection_name)
-                print(f"✓ Collection '{collection_name}' exists")
+                print(f"[OK] Collection '{collection_name}' exists")
                 return
             except Exception:
                 pass
@@ -82,7 +82,7 @@ class QdrantManager:
                 collection_name=collection_name,
                 vectors_config=VectorParams(size=vector_size, distance=distance_metric),
             )
-            print(f"✓ Collection '{collection_name}' created")
+            print(f"[OK] Collection '{collection_name}' created")
         except Exception as e:
             raise RuntimeError(f"Failed to create collection: {e}")
 
@@ -96,7 +96,7 @@ class QdrantManager:
             # Convert to PointStruct format
             qdrant_points = [
                 PointStruct(
-                    id=int(p.id.replace("-", "")[:15]),  # Convert to numeric ID
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, p.id)),
                     vector=p.vector,
                     payload=p.payload,
                 )
@@ -107,9 +107,9 @@ class QdrantManager:
                 collection_name=collection_name,
                 points=qdrant_points,
             )
-            print(f"✓ Upserted {len(points)} points to '{collection_name}'")
+            print(f"[OK] Upserted {len(points)} points to '{collection_name}'")
         except Exception as e:
-            print(f"✗ Error upserting points: {e}")
+            print(f"[ERR] Error upserting points: {e}")
             raise
 
     def search(
@@ -122,9 +122,9 @@ class QdrantManager:
     ) -> list[QdrantSearchResult]:
         """Search for similar vectors."""
         try:
-            results = self.client.search(
+            response = self.client.query_points(
                 collection_name=collection_name,
-                query_vector=query_vector,
+                query=query_vector,
                 limit=limit,
                 score_threshold=score_threshold,
                 query_filter=filters,
@@ -136,39 +136,36 @@ class QdrantManager:
                     score=r.score,
                     payload=r.payload or {},
                 )
-                for r in results
+                for r in response.points
             ]
         except Exception as e:
-            print(f"✗ Search error: {e}")
+            print(f"[ERR] Search error: {e}")
             return []
 
     def delete_collection(self, collection_name: str) -> None:
         """Delete a collection."""
         try:
             self.client.delete_collection(collection_name)
-            print(f"✓ Collection '{collection_name}' deleted")
+            print(f"[OK] Collection '{collection_name}' deleted")
         except Exception as e:
-            print(f"✗ Error deleting collection: {e}")
+            print(f"[ERR] Error deleting collection: {e}")
 
     def get_collection_info(self, collection_name: str) -> dict:
         """Get collection information."""
         try:
             info = self.client.get_collection(collection_name)
+            vectors_config = getattr(info.config.params, "vectors", None)
             return {
                 "name": collection_name,
-                "points_count": info.points_count,
-                "vectors_count": info.vectors_count,
+                "points_count": getattr(info, "points_count", 0) or 0,
+                "vectors_count": getattr(info, "vectors_count", None),
                 "config": {
-                    "vector_size": info.config.params.vectors.size
-                    if hasattr(info.config.params.vectors, "size")
-                    else "unknown",
-                    "distance": str(info.config.params.vectors.distance)
-                    if hasattr(info.config.params.vectors, "distance")
-                    else "unknown",
+                    "vector_size": getattr(vectors_config, "size", "unknown"),
+                    "distance": str(getattr(vectors_config, "distance", "unknown")),
                 },
             }
         except Exception as e:
-            print(f"✗ Error getting collection info: {e}")
+            print(f"[ERR] Error getting collection info: {e}")
             return {}
 
 

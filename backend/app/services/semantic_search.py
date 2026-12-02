@@ -33,6 +33,20 @@ class SemanticSearchResult:
     combined_text: str  # Birleştirilmiş metin - soru üretimi için
 
 
+def _resolve_document_uuid(document_id: str) -> str | None:
+    """file_id veya UUID kabul eder; Qdrant payload'undaki document_id (DB UUID) döndürür."""
+    try:
+        with engine.begin() as conn:
+            row = conn.execute(
+                text("SELECT id::text FROM documents WHERE id::text = :did OR file_id = :did"),
+                {"did": document_id},
+            ).fetchone()
+        return row[0] if row else None
+    except Exception as e:
+        print(f"Document resolve error: {e}")
+        return None
+
+
 def _get_embedding_model():
     """Embedding modelini lazy load et."""
     from app.services.embedding import EmbeddingModel
@@ -70,12 +84,13 @@ def search_by_topic(
     Returns:
         Benzer metin parçaları listesi
     """
+    resolved_id = _resolve_document_uuid(document_id) or document_id
     query_vector = embed_query(topic_title)
 
     store = _get_document_store()
     raw_results = store.search_documents(
         query_vector=query_vector,
-        document_id=document_id,
+        document_id=resolved_id,
         limit=top_k,
         score_threshold=score_threshold,
     )

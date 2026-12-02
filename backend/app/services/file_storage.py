@@ -139,11 +139,13 @@ async def save_uploaded_file(upload: UploadFile) -> StoredFileRecord:
 def _save_document_to_db(record: StoredFileRecord) -> None:
     """Yüklenen dosyanın bilgilerini PostgreSQL documents tablosuna kaydet."""
     try:
+        # Belge kaydını önce commit et; alt işlemler (konu, embedding) ayrı
+        # transaction'larda çalıştığı için FK ihlali olmaması gerekir.
         with engine.begin() as conn:
-            result = conn.execute(
+            conn.execute(
                 text("""
                     INSERT INTO documents (
-                        id, file_id, filename, extension, size_bytes, 
+                        id, file_id, filename, extension, size_bytes,
                         storage_path, unit_count, unit_label, character_count,
                         extracted_text, status, created_at
                     ) VALUES (
@@ -152,7 +154,6 @@ def _save_document_to_db(record: StoredFileRecord) -> None:
                         :extracted_text, 'uploaded', NOW() AT TIME ZONE 'utc'
                     )
                     ON CONFLICT (file_id) DO NOTHING
-                    RETURNING id
                 """),
                 {
                     "file_id": record.file_id,
@@ -166,17 +167,17 @@ def _save_document_to_db(record: StoredFileRecord) -> None:
                     "extracted_text": record.extracted_text,
                 },
             )
-            
-            # Konuları çıkar ve kaydet
-            if record.extracted_text:
-                _extract_and_save_topics(record.file_id, record.extracted_text, conn)
-                # Embedding'leri oluştur ve kaydet
-                try:
-                    _create_embeddings(record.file_id, record.extracted_text, conn)
-                except Exception as e:
-                    print(f"Embedding oluşturma hatası: {e}")
-                    pass
-                
+
+        # Konuları çıkar ve kaydet
+        if record.extracted_text:
+            _extract_and_save_topics(record.file_id, record.extracted_text)
+            # Embedding'leri oluştur ve kaydet
+            try:
+                _create_embeddings(record.file_id, record.extracted_text)
+            except Exception as e:
+                print(f"Embedding oluşturma hatası: {e}")
+                pass
+
     except Exception:
         # Veritabanı hatası kritik değil, dosya zaten kaydedildi
         pass
@@ -224,51 +225,50 @@ def _extract_and_save_topics(file_id: str, extracted_text: str, conn=None) -> No
 
         # Ana document ID'yi bul
         if conn is None:
-            conn = engine.begin()
-            should_close = True
-        else:
-            should_close = False
+            with engine.begin() as own_conn:
+                _save_topics_rows(own_conn, file_id, topic_result, extracted_text)
+            return
 
-        try:
-            doc_result = conn.execute(
-                text("SELECT id FROM documents WHERE file_id = :file_id"),
-                {"file_id": file_id}
-            )
-            doc_row = doc_result.fetchone()
-            if not doc_row:
-                return
-
-            document_id = doc_row[0]
-
-            # Her konuyu kaydet
-            for idx, topic in enumerate(topic_result.topics):
-                summary = generate_topic_summary(extracted_text, topic.title)
-
-                conn.execute(
-                    text("""
-                        INSERT INTO topics (
-                            id, document_id, title, summary, order_index, created_at
-                        ) VALUES (
-                            gen_random_uuid(), :document_id, :title, :summary,
-                            :order_index, NOW() AT TIME ZONE 'utc'
-                        )
-                    """),
-                    {
-                        "document_id": str(document_id),
-                        "title": topic.title[:200],
-                        "summary": summary[:500] if summary else None,
-                        "order_index": idx,
-                    },
-                )
-
-            if should_close:
-                conn.commit()
-        finally:
-            if should_close and hasattr(conn, 'close'):
-                conn.close()
+        _save_topics_rows(conn, file_id, topic_result, extracted_text)
     except Exception as e:
         print(f"Topic extraction error for {file_id}: {str(e)}")
         traceback.print_exc()
+
+
+def _save_topics_rows(conn, file_id: str, topic_result, extracted_text: str) -> None:
+    """Konu satırlarını verilen bağlantı/transaction üzerinden kaydet."""
+    from app.services.topic_extractor import generate_topic_summary
+
+    doc_result = conn.execute(
+        text("SELECT id FROM documents WHERE file_id = :file_id"),
+        {"file_id": file_id}
+    )
+    doc_row = doc_result.fetchone()
+    if not doc_row:
+        return
+
+    document_id = doc_row[0]
+
+    # Her konuyu kaydet
+    for idx, topic in enumerate(topic_result.topics):
+        summary = generate_topic_summary(extracted_text, topic.title)
+
+        conn.execute(
+            text("""
+                INSERT INTO topics (
+                    id, document_id, title, summary, order_index, created_at
+                ) VALUES (
+                    gen_random_uuid(), :document_id, :title, :summary,
+                    :order_index, NOW() AT TIME ZONE 'utc'
+                )
+            """),
+            {
+                "document_id": str(document_id),
+                "title": topic.title[:200],
+                "summary": summary[:500] if summary else None,
+                "order_index": idx,
+            },
+        )
 
 
 def _create_embeddings(file_id: str, extracted_text: str, conn=None) -> None:
@@ -285,58 +285,56 @@ def _create_embeddings(file_id: str, extracted_text: str, conn=None) -> None:
 
         # Document ID'yi bul
         if conn is None:
-            conn = engine.begin()
-            should_close = True
-        else:
-            should_close = False
+            with engine.begin() as own_conn:
+                _save_chunk_rows(own_conn, file_id, chunks)
+            return
 
-        try:
-            doc_result = conn.execute(
-                text("SELECT id FROM documents WHERE file_id = :file_id"),
-                {"file_id": file_id}
-            )
-            doc_row = doc_result.fetchone()
-            if not doc_row:
-                return
-
-            document_id = str(doc_row[0])
-
-            # Text chunk'ları kaydet
-            for idx, chunk in enumerate(chunks):
-                conn.execute(
-                    text("""
-                        INSERT INTO document_text_chunks
-                        (id, document_id, chunk_id, text, chunk_index, word_count, char_count, created_at)
-                        VALUES (gen_random_uuid(), :doc_id, :chunk_id, :text, :idx, :words, :chars, NOW())
-                    """),
-                    {
-                        "doc_id": document_id,
-                        "chunk_id": chunk.chunk_id,
-                        "text": chunk.text[:5000],  # Limit text size
-                        "idx": idx,
-                        "words": chunk.word_count,
-                        "chars": chunk.char_count,
-                    },
-                )
-
-            # Embedding service ile vektörleri oluştur
-            try:
-                service = EmbeddingService()
-                service.embed_chunks(chunks, document_id)
-            except Exception as e:
-                print(f"Embedding service hatası: {e}")
-                pass
-
-            if should_close:
-                conn.commit()
-        finally:
-            if should_close and hasattr(conn, 'close'):
-                conn.close()
+        _save_chunk_rows(conn, file_id, chunks)
 
     except Exception as e:
         import traceback
         print(f"Embedding oluşturma hatası: {str(e)}")
         traceback.print_exc()
+
+
+def _save_chunk_rows(conn, file_id: str, chunks) -> None:
+    """Metin chunk'larını kaydet ve embedding'leri oluştur."""
+    from app.services.embedding import EmbeddingService
+
+    doc_result = conn.execute(
+        text("SELECT id FROM documents WHERE file_id = :file_id"),
+        {"file_id": file_id}
+    )
+    doc_row = doc_result.fetchone()
+    if not doc_row:
+        return
+
+    document_id = str(doc_row[0])
+
+    # Text chunk'ları kaydet
+    for idx, chunk in enumerate(chunks):
+        conn.execute(
+            text("""
+                INSERT INTO document_text_chunks
+                (id, document_id, chunk_id, text, chunk_index, word_count, char_count, created_at)
+                VALUES (gen_random_uuid(), :doc_id, :chunk_id, :text, :idx, :words, :chars, NOW())
+            """),
+            {
+                "doc_id": document_id,
+                "chunk_id": chunk.chunk_id,
+                "text": chunk.text[:5000],  # Limit text size
+                "idx": idx,
+                "words": chunk.word_count,
+                "chars": chunk.char_count,
+            },
+        )
+
+    # Embedding service ile vektörleri oluştur
+    try:
+        service = EmbeddingService()
+        service.embed_chunks(chunks, document_id)
+    except Exception as e:
+        print(f"Embedding service hatası: {e}")
 
 
 def get_stored_file(file_id: str) -> StoredFileRecord:

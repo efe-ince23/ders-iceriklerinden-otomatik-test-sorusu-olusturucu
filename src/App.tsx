@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
-import { AlertCircle, ArrowRight, BookOpen, Check, ChevronDown, ChevronUp, FileText, GraduationCap, Loader2, Sparkles, UploadCloud, X, RotateCcw } from 'lucide-react'
-import { ApiConnectionError, checkHealth, deleteUploadedFile, generateQuestions, getQuestionsByDocument, getTopicsByDocument, selectTopicsForQuestions, submitTest, uploadFile } from './services/api'
-import type { FileMetadata, GenerateQuestionsResponse, QuestionDetail, QuestionLevel, TestResult, TopicResponse } from './services/api'
+import { AlertCircle, ArrowRight, BookOpen, Check, FileText, GraduationCap, Loader2, LogIn, Sparkles, UploadCloud, User, X, RotateCcw } from 'lucide-react'
+import { ApiConnectionError, checkHealth, deleteUploadedFile, generateQuestions, getCurrentUser, getQuestionsByDocument, getStoredToken, getTopicsByDocument, getUserHistory, loginUser, logoutUser, registerUser, storeToken, submitTest, uploadFile } from './services/api'
+import type { AuthUser, FileMetadata, GenerateQuestionsResponse, QuestionDetail, QuestionLevel, TestHistoryResponse, TestResult, TopicResponse } from './services/api'
 
 const acceptedExtensions = ['.pdf', '.docx', '.pptx']
 const levels: QuestionLevel[] = ['Kolay', 'Orta', 'Zor']
@@ -45,6 +45,16 @@ function App() {
   const [showTest, setShowTest] = useState(false)
   const [testResult, setTestResult] = useState<TestResult | null>(null)
   const [loadingQuestions, setLoadingQuestions] = useState(false)
+  const [user, setUser] = useState<AuthUser | null>(null)
+  const [showAuthModal, setShowAuthModal] = useState(false)
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
+  const [authFullName, setAuthFullName] = useState('')
+  const [authEmail, setAuthEmail] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+  const [authLoading, setAuthLoading] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
+  const [history, setHistory] = useState<TestHistoryResponse | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
 
   const refreshHealth = useCallback(() => {
     healthControllerRef.current?.abort()
@@ -67,6 +77,75 @@ function App() {
       uploadControllerRef.current?.abort()
     }
   }, [refreshHealth])
+
+  // Kayıtlı oturum varsa kullanıcıyı geri yükle
+  useEffect(() => {
+    const token = getStoredToken()
+    if (!token) return
+    getCurrentUser(token)
+      .then(setUser)
+      .catch(() => {
+        storeToken(null)
+        setUser(null)
+      })
+  }, [])
+
+  const handleAuthSubmit = async () => {
+    if (!authEmail || !authPassword) {
+      setNotice({ type: 'error', text: 'E-posta ve şifre gereklidir.' })
+      return
+    }
+    if (authMode === 'register' && authFullName.trim().length < 2) {
+      setNotice({ type: 'error', text: 'Lütfen adınızı ve soyadınızı girin.' })
+      return
+    }
+    setAuthLoading(true)
+    try {
+      const response = authMode === 'login'
+        ? await loginUser(authEmail, authPassword)
+        : await registerUser(authFullName.trim(), authEmail, authPassword)
+      storeToken(response.token)
+      setUser(response.user)
+      setShowAuthModal(false)
+      setAuthPassword('')
+      setNotice({ type: 'success', text: `Hoş geldiniz, ${response.user.full_name}!` })
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Giriş işlemi başarısız.'
+      setNotice({ type: 'error', text: message })
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    const token = getStoredToken()
+    if (token) {
+      await logoutUser(token)
+    }
+    storeToken(null)
+    setUser(null)
+    setShowHistory(false)
+    setHistory(null)
+    setNotice({ type: 'success', text: 'Oturum kapatıldı.' })
+  }
+
+  const toggleHistory = async () => {
+    if (!user) return
+    if (showHistory) {
+      setShowHistory(false)
+      return
+    }
+    setShowHistory(true)
+    setHistoryLoading(true)
+    try {
+      const data = await getUserHistory(user.id)
+      setHistory(data)
+    } catch {
+      setNotice({ type: 'error', text: 'Test geçmişi yüklenemedi.' })
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
 
   const resetInput = () => {
     if (inputRef.current) {
@@ -258,10 +337,15 @@ function App() {
     setSubmitting(true)
     setNotice(null)
     try {
+      // Sahte "Genel" konunun id'si file_id'dir; sadece gerçek konu UUID'lerini gönder
+      const realTopicIds = [...selectedTopics].filter(
+        (id) => id !== uploadedFile?.file_id && !/^[a-f0-9]{32}$/.test(id),
+      )
       const response = await generateQuestions(
         uploadedFile ? { fileId: uploadedFile.file_id } : { file },
         count,
         level,
+        realTopicIds,
       )
       setBackendStatus('online')
       setUploadedFile(response.file)
@@ -350,14 +434,30 @@ function App() {
           <span className="brand-mark"><BookOpen size={21} strokeWidth={2.2} /></span>
           <span className="brand-name">Ders<span>matik</span></span>
         </a>
-        <button
-          className="topbar-note topbar-status-button"
-          type="button"
-          onClick={refreshHealth}
-          title="FastAPI sunucu bağlantısını yeniden kontrol et"
-        >
-          <span className={`status-dot is-${backendStatus}`} /> {statusLabel}
-        </button>
+        <div className="topbar-actions">
+          {user && (
+            <button className="topbar-note topbar-status-button" type="button" onClick={toggleHistory}>
+              Geçmiş ({history?.total_tests ?? '…'})
+            </button>
+          )}
+          {user ? (
+            <button className="topbar-note topbar-status-button" type="button" onClick={handleLogout} title="Çıkış yap">
+              <User size={14} /> {user.full_name.split(' ')[0]}
+            </button>
+          ) : (
+            <button className="topbar-note topbar-status-button" type="button" onClick={() => setShowAuthModal(true)}>
+              <LogIn size={14} /> Giriş Yap
+            </button>
+          )}
+          <button
+            className="topbar-note topbar-status-button"
+            type="button"
+            onClick={refreshHealth}
+            title="FastAPI sunucu bağlantısını yeniden kontrol et"
+          >
+            <span className={`status-dot is-${backendStatus}`} /> {statusLabel}
+          </button>
+        </div>
       </header>
 
       <section className="hero" id="baslangic">
@@ -625,8 +725,93 @@ function App() {
             )}
           </div>
         )}
+        {/* Test Geçmişi Paneli */}
+        {showHistory && user && (
+          <div className="test-container history-container">
+            <div className="test-header">
+              <div className="test-title">
+                <User size={20} />
+                <span>{user.full_name} — Test Geçmişi</span>
+              </div>
+              <button className="test-reset-button" type="button" onClick={() => setShowHistory(false)}>
+                <X size={16} /> Kapat
+              </button>
+            </div>
+            {historyLoading ? (
+              <div className="test-loading"><Loader2 className="spin" size={24} /><span>Geçmiş yükleniyor...</span></div>
+            ) : !history || history.history.length === 0 ? (
+              <div className="test-empty"><FileText size={32} /><p>Henüz tamamlanmış test yok.</p></div>
+            ) : (
+              <>
+                <div className="result-stats">
+                  <div className="stat"><span className="stat-label">Toplam Test</span><span className="stat-value">{history.total_tests}</span></div>
+                  <div className="stat score"><span className="stat-label">Ortalama</span><span className="stat-value">%{history.average_score.toFixed(1)}</span></div>
+                </div>
+                <div className="history-list">
+                  {history.history.map((item) => (
+                    <div key={item.test_id} className="history-item">
+                      <div className="history-item-info">
+                        <strong>{item.filename}</strong>
+                        <small>{item.difficulty} · {item.question_count} soru · {new Date(item.completed_at).toLocaleString('tr-TR')}</small>
+                      </div>
+                      <div className="history-item-score">
+                        <span className={`result-grade ${item.grade.toLowerCase()}`}>{item.grade}</span>
+                        <strong>%{item.score}</strong>
+                        <small>{item.correct_count}D / {item.wrong_count}Y / {item.blank_count}B</small>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         <p className="privacy-note">Dosyanız işlenmek üzere yerel FastAPI sunucusuna güvenli şekilde iletilir.</p>
       </section>
+
+      {/* Giriş / Kayıt Modalı */}
+      {showAuthModal && (
+        <div className="auth-overlay" onClick={() => setShowAuthModal(false)}>
+          <div className="auth-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="auth-modal-header">
+              <h3>{authMode === 'login' ? 'Giriş Yap' : 'Kayıt Ol'}</h3>
+              <button type="button" className="remove-file" onClick={() => setShowAuthModal(false)} aria-label="Kapat">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="auth-mode-toggle">
+              <button type="button" className={authMode === 'login' ? 'active' : ''} onClick={() => setAuthMode('login')}>Giriş Yap</button>
+              <button type="button" className={authMode === 'register' ? 'active' : ''} onClick={() => setAuthMode('register')}>Kayıt Ol</button>
+            </div>
+            {authMode === 'register' && (
+              <input
+                type="text"
+                placeholder="Ad Soyad"
+                value={authFullName}
+                onChange={(e) => setAuthFullName(e.target.value)}
+              />
+            )}
+            <input
+              type="email"
+              placeholder="E-posta"
+              value={authEmail}
+              onChange={(e) => setAuthEmail(e.target.value)}
+            />
+            <input
+              type="password"
+              placeholder="Şifre (en az 6 karakter)"
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') void handleAuthSubmit() }}
+            />
+            <button className="create-button" type="button" disabled={authLoading} onClick={() => void handleAuthSubmit()}>
+              {authLoading ? <Loader2 className="spin" size={17} /> : <LogIn size={17} />}
+              {authMode === 'login' ? 'Giriş Yap' : 'Hesap Oluştur'}
+            </button>
+          </div>
+        </div>
+      )}
       <footer>Öğrenmenin daha iyi bir yolu. <span>© 2026 Dersmatik</span></footer>
     </main>
   )

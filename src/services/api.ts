@@ -162,6 +162,7 @@ export async function generateQuestions(
   target: { fileId?: string; file?: File },
   count: number,
   level: QuestionLevel,
+  topicIds: string[] = [],
 ): Promise<GenerateQuestionsResponse> {
   const formData = new FormData()
   if (target.fileId) {
@@ -171,6 +172,9 @@ export async function generateQuestions(
   }
   formData.append('count', String(count))
   formData.append('level', level)
+  if (topicIds.length > 0) {
+    formData.append('topic_ids', topicIds.join(','))
+  }
 
   const response = await safeFetch(buildUrl('/api/questions/generate'), {
     method: 'POST',
@@ -213,6 +217,97 @@ export async function getQuestionsByDocument(documentId: string): Promise<Questi
   return (await response.json()) as QuestionsListResponse
 }
 
+export interface AuthUser {
+  id: string
+  full_name: string
+  email: string
+  role: string
+}
+
+export interface AuthResponse {
+  user: AuthUser
+  token: string
+}
+
+export interface HistoryItem {
+  test_id: string
+  document_id: string
+  filename: string
+  difficulty: string
+  question_count: number
+  score: number
+  grade: string
+  correct_count: number
+  wrong_count: number
+  blank_count: number
+  completed_at: string
+}
+
+export interface TestHistoryResponse {
+  user_id: string
+  total_tests: number
+  average_score: number
+  history: HistoryItem[]
+}
+
+const AUTH_TOKEN_KEY = 'dersmatik_token'
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(AUTH_TOKEN_KEY)
+}
+
+export function storeToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(AUTH_TOKEN_KEY, token)
+  } else {
+    localStorage.removeItem(AUTH_TOKEN_KEY)
+  }
+}
+
+export async function registerUser(fullName: string, email: string, password: string): Promise<AuthResponse> {
+  const response = await safeFetch(buildUrl('/api/auth/register'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ full_name: fullName, email, password }),
+  })
+  if (!response.ok) {
+    await throwResponseError(response)
+  }
+  return (await response.json()) as AuthResponse
+}
+
+export async function loginUser(email: string, password: string): Promise<AuthResponse> {
+  const response = await safeFetch(buildUrl('/api/auth/login'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+  if (!response.ok) {
+    await throwResponseError(response)
+  }
+  return (await response.json()) as AuthResponse
+}
+
+export async function getCurrentUser(token: string): Promise<AuthUser> {
+  const response = await safeFetch(buildUrl(`/api/auth/me?token=${encodeURIComponent(token)}`))
+  if (!response.ok) {
+    await throwResponseError(response)
+  }
+  return (await response.json()) as AuthUser
+}
+
+export async function logoutUser(token: string): Promise<void> {
+  await safeFetch(buildUrl(`/api/auth/logout?token=${encodeURIComponent(token)}`), { method: 'POST' }).catch(() => {})
+}
+
+export async function getUserHistory(userId: string): Promise<TestHistoryResponse> {
+  const response = await safeFetch(buildUrl(`/api/history/user/${encodeURIComponent(userId)}?limit=20`))
+  if (!response.ok) {
+    await throwResponseError(response)
+  }
+  return (await response.json()) as TestHistoryResponse
+}
+
 interface AnswerSubmission {
   question_id: string
   selected_option: number
@@ -220,13 +315,15 @@ interface AnswerSubmission {
 
 interface TestSubmission {
   answers: AnswerSubmission[]
+  token?: string | null
 }
 
 export async function submitTest(documentId: string, answers: AnswerSubmission[]): Promise<TestResult> {
+  const token = getStoredToken()
   const response = await safeFetch(buildUrl(`/api/questions/document/${encodeURIComponent(documentId)}/test`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ answers } as TestSubmission),
+    body: JSON.stringify({ answers, token } as TestSubmission),
   })
   if (!response.ok) {
     await throwResponseError(response)

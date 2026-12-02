@@ -63,17 +63,15 @@ async def generate_questions(
 
     # Generate questions using RAG
     try:
-        from app.services.rag_generator import generate_questions_rag, save_generated_questions
+        from app.services.rag_generator import generate_questions_rag
         
+        # Sorular generate_questions_rag içinde zaten DB'ye kaydedildi
         result = generate_questions_rag(
             file_id=file_id_to_use,
             topic_ids=topic_id_list,
             count=count,
             difficulty=level,
         )
-
-        # Save to database
-        saved_ids = save_generated_questions(file_id_to_use, result.questions, level)
 
         return GenerateQuestionsResponse(
             status="connected",

@@ -260,20 +260,17 @@ class EmbeddingService:
         try:
             with engine.begin() as conn:
                 for vec in vectors:
-                    # Convert vector to PostgreSQL array format
-                    vector_str = "[" + ",".join(str(x) for x in vec.vector) + "]"
-                    
                     conn.execute(
                         text("""
-                            INSERT INTO document_embeddings 
+                            INSERT INTO document_embeddings
                             (id, vector, model_name, text_chunk_id, document_id, created_at)
-                            VALUES 
-                            (:id, :vector::vector, :model, :chunk_id, :doc_id, :created_at)
+                            VALUES
+                            (:id, :vector, :model, :chunk_id, :doc_id, :created_at)
                             ON CONFLICT (id) DO NOTHING
                         """),
                         {
                             "id": vec.vector_id,
-                            "vector": vector_str,
+                            "vector": vec.vector,
                             "model": vec.model_name,
                             "chunk_id": vec.text_chunk_id,
                             "doc_id": vec.document_id,
