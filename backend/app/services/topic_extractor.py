@@ -279,29 +279,106 @@ def extract_topics_simple(text: str, use_hierarchy: bool = True) -> TopicExtract
 def extract_topics_ai(
     text: str,
     api_key: Optional[str] = None,
-    model: str = "gpt-3.5-turbo",
+    model: str = "gemini-1.5-flash",
     max_topics: int = 10,
 ) -> TopicExtractionResult:
     """
     Extract topics using AI for semantic analysis.
-    Falls back to rule-based if no API key provided.
-    
+    Uses Gemini if API key provided, otherwise falls back to rule-based.
+
     Args:
         text: Document text to analyze
         api_key: AI service API key
         model: AI model to use
         max_topics: Maximum number of topics to extract
-    
+
     Returns:
         TopicExtractionResult with AI-generated topics
     """
     if not api_key:
         # Fallback to rule-based extraction
         return extract_topics_simple(text)
-    
-    # TODO: Implement AI-based extraction when API is available
-    # For now, use rule-based as fallback
-    return extract_topics_simple(text)
+
+    try:
+        import google.generativeai as genai
+        import json
+
+        genai.configure(api_key=api_key)
+        model_obj = genai.GenerativeModel(model)
+
+        # İlk 5000 karakteri kullan (token limiti için)
+        text_sample = text[:5000] if len(text) > 5000 else text
+
+        prompt = f"""Aşağıdaki ders materyalinden ana konuları ve alt konuları çıkar.
+
+KURALLAR:
+- En fazla {max_topics} adet konu çıkar
+- Her konunun seviyesi (level): 1=ana konu, 2=alt konu, 3=alt alt konu
+- Başlıklar kısa ve net olmalı (max 50 karakter)
+- Türkçe karakterler korunmalı
+- JSON formatında döndür
+
+FORMAT:
+{{
+    "topics": [
+        {{"title": "Konusu", "level": 1}},
+        {{"title": "Alt konusu", "level": 2}},
+        ...
+    ]
+}}
+
+METİN:
+{text_sample}
+
+JSON:"""
+
+        response = model_obj.generate_content(
+            prompt,
+            generation_config=genai.types.GenerationConfig(
+                temperature=0.3,
+                max_output_tokens=2000,
+            )
+        )
+
+        # Parse JSON response
+        response_text = response.text
+
+        # Extract JSON from response (handle markdown code blocks)
+        if "```json" in response_text:
+            json_start = response_text.find("```json") + 7
+            json_end = response_text.find("```", json_start)
+            response_text = response_text[json_start:json_end].strip()
+        elif "```" in response_text:
+            json_start = response_text.find("```") + 3
+            json_end = response_text.find("```", json_start)
+            response_text = response_text[json_start:json_end].strip()
+
+        data = json.loads(response_text)
+        topics_data = data.get("topics", [])
+
+        # Convert to Topic objects
+        topics = []
+        for i, topic_data in enumerate(topics_data[:max_topics]):
+            topics.append(Topic(
+                title=topic_data.get("title", f"Konu {i+1}"),
+                level=topic_data.get("level", 1),
+                summary=None,
+                start_position=0,
+                end_position=0,
+                parent_topic=None,
+            ))
+
+        return TopicExtractionResult(
+            topics=topics,
+            full_text_length=len(text),
+            topics_found=len(topics),
+            extraction_method="ai_gemini",
+        )
+
+    except Exception as e:
+        print(f"AI topic extraction error: {e}")
+        # Fallback to rule-based
+        return extract_topics_simple(text)
 
 
 def extract_topics_hybrid(

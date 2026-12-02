@@ -79,19 +79,21 @@ def _build_prompt(
     """Build the question generation prompt."""
     topic_str = ", ".join(topics) if topics else "Genel"
 
-    prompt = f"""Sen eğitimci bir yapay zeka asistanısın. Verilen ders içeriğine dayanarak {count} adet çoktan seçmeli sınav sorusu hazırlayacaksın.
+    prompt = f"""Sen eğitimci bir yapay zeka asistanısın. Verilen ders içeriğine dayanarak TAM OLARAK {count} adet çoktan seçmeli sınav sorusu hazırlayacaksın.
 
-KURALLAR:
+KESİN KURALLAR:
 1. Sorular {language} dilinde olacak
-2. Her soru 4 seçenekli (A, B, C, D) olacak
+2. Her soru TAM OLARAK 4 seçenekli olacak (A, B, C, D)
 3. Zorluk seviyesi: {difficulty}
 4. Konu alanı: {topic_str}
-5. Her soru için doğru cevabı ve kısa açıklama belirt
+5. Her soru için doğru cevabı (0,1,2,3) ve kısa açıklama belirt
 6. Sorular birbirinden bağımsız olmalı
-7. Doğru cevaplar dengeli dağıtılmalı (A, B, C, D)
+7. Doğru cevaplar dengeli dağıtılmalı (0,1,2,3 kullan)
 8. Soru metinleri açık ve anlaşılır olmalı
+9. SORULAR SADECE VERİLEN İÇERİKTEN OLMALI, uydurma sorular ekleme
+10. SADECE JSON formatında cevap ver, başka açıklama ekleme
 
-ÇIKTI FORMATI (JSON):
+ÇIKTI FORMATI (Sadece JSON):
 {{
   "questions": [
     {{
@@ -108,12 +110,12 @@ DERS İÇERİĞİ:
 {context[:8000]}
 ---
 
-Lütfen {count} adet {difficulty} seviyesinde çoktan seçmeli soru hazırla ve JSON formatında döndür.
+Lütfen TAM OLARAK {count} adet {difficulty} seviyesinde çoktan seçmeli soru hazırla ve SADECE JSON formatında döndür.
 """
     return prompt
 
 
-def _call_gemini(genai, prompt: str, model: str = "gemini-1.5-flash") -> str:
+def _call_gemini(genai, prompt: str, model: str = "gemini-1.5-flash", max_tokens: int = 4000) -> str:
     """Call Google Gemini API."""
     try:
         model_obj = genai.GenerativeModel(model)
@@ -121,7 +123,7 @@ def _call_gemini(genai, prompt: str, model: str = "gemini-1.5-flash") -> str:
             prompt,
             generation_config=genai.types.GenerationConfig(
                 temperature=0.7,
-                max_output_tokens=3000,
+                max_output_tokens=max_tokens,
             )
         )
         return response.text
@@ -280,8 +282,11 @@ def generate_questions_rag(
 
     # 5. LLM'i çağır
     try:
+        # max_tokens'i soru sayısına göre ayarla (soru başına ~200 token)
+        max_tokens = count * 200 + 1000
+
         if llm["type"] == "gemini":
-            response_text = _call_gemini(llm["client"], prompt)
+            response_text = _call_gemini(llm["client"], prompt, max_tokens=max_tokens)
         elif llm["type"] == "openai":
             response_text = _call_openai(llm["client"], prompt)
         elif llm["type"] == "ollama":
