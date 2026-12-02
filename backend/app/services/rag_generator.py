@@ -34,9 +34,20 @@ class QuestionGenerationResult:
 
 def _get_llm_client():
     """
-    Get LLM client (OpenAI, Ollama, or fallback to mock).
+    Get LLM client (Gemini, OpenAI, Ollama, or fallback to mock).
     Returns a dict with 'type' and 'client' keys.
     """
+    # Try Gemini first (Google)
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    if gemini_key:
+        try:
+            import google.generativeai as genai
+            genai.configure(api_key=gemini_key)
+            return {"type": "gemini", "client": genai}
+        except ImportError:
+            pass
+
+    # Fallback to OpenAI
     openai_key = os.getenv("OPENAI_API_KEY")
     if openai_key:
         try:
@@ -45,6 +56,7 @@ def _get_llm_client():
         except ImportError:
             pass
 
+    # Fallback to Ollama
     ollama_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     try:
         import requests
@@ -101,6 +113,22 @@ Lütfen {count} adet {difficulty} seviyesinde çoktan seçmeli soru hazırla ve 
     return prompt
 
 
+def _call_gemini(genai, prompt: str, model: str = "gemini-1.5-flash") -> str:
+    """Call Google Gemini API."""
+    try:
+        model_obj = genai.GenerativeModel(model)
+        response = model_obj.generate_content(
+            prompt,
+            generation_config=genai.types.GenerationConfig(
+                temperature=0.7,
+                max_output_tokens=3000,
+            )
+        )
+        return response.text
+    except Exception as e:
+        raise Exception(f"Gemini error: {e}")
+
+
 def _call_openai(client, prompt: str, model: str = "gpt-4o-mini") -> str:
     """Call OpenAI API."""
     response = client.chat.completions.create(
@@ -145,25 +173,48 @@ def _generate_mock_questions(
     difficulty: str,
     topics: list[str],
 ) -> list[GeneratedQuestion]:
-    """Generate mock questions when no LLM is available."""
+    """Generate mock questions from actual context when no LLM is available."""
+    import re
+
     questions = []
 
-    # İlk 500 karakteri kullanarak basit sorular oluştur
-    context_preview = context[:500] if context else "Ders içeriği"
+    # Context'ten cümleleri ve anahtar kelimeleri çıkar
+    sentences = re.split(r'[.!?]+', context)
+    sentences = [s.strip() for s in sentences if len(s.strip()) > 20]
 
-    for i in range(min(count, 5)):
+    # Anahtar kelimeleri bul
+    words = re.findall(r'\b[A-ZĞÜŞİÖÇ][a-zğüşöçıı]+', context)
+    key_terms = list(set(words))[:10]  # İlk 10 benzersiz kelime
+
+    topic_name = topics[0] if topics else "Genel"
+
+    for i in range(min(count, min(len(sentences), len(key_terms)))):
+        sentence = sentences[i % len(sentences)]
+        term = key_terms[i % len(key_terms)]
+
+        # Soru metni oluştur
+        question_text = f"{difficulty} seviye soru {i+1}: {topic_name} konusundaki '{term}' hakkında doğru ifade hangisidir?"
+
+        # Seçenekleri oluştur (bir doğru, üç yanlış)
+        options = [
+            f"{term} {sentence[:30]}...",
+            f"{term} ile ilgili olmayan ifade",
+            f"{key_terms[(i+1) % len(key_terms)]} kavramı",
+            f"{key_terms[(i+2) % len(key_terms)]} terimi",
+        ]
+
+        # Karıştır
+        import random
+        random.shuffle(options)
+        correct_answer = options.index(f"{term} {sentence[:30]}...")
+
         questions.append(GeneratedQuestion(
-            question_text=f"[MOCK] {difficulty} seviye soru {i+1}: Bu soru '{topics[0] if topics else 'Genel'}' konusundandır.",
-            options=[
-                "Seçenek A - Mock veri",
-                "Seçenek B - Mock veri",
-                "Seçenek C - Mock veri",
-                "Seçenek D - Mock veri",
-            ],
-            correct_answer=i % 4,
+            question_text=question_text,
+            options=options,
+            correct_answer=correct_answer,
             difficulty=difficulty,
-            explanation="Bu bir mock (test) sorusudur. LLM API bağlantısı olmadan gerçek soru üretilemez.",
-            source_topic=topics[0] if topics else "Genel",
+            explanation=f"Doğru cevap: {options[correct_answer]}. Bu soru gerçek içerikten otomatik oluşturulmuştur.",
+            source_topic=topic_name,
         ))
 
     return questions
@@ -229,7 +280,9 @@ def generate_questions_rag(
 
     # 5. LLM'i çağır
     try:
-        if llm["type"] == "openai":
+        if llm["type"] == "gemini":
+            response_text = _call_gemini(llm["client"], prompt)
+        elif llm["type"] == "openai":
             response_text = _call_openai(llm["client"], prompt)
         elif llm["type"] == "ollama":
             response_text = _call_ollama(llm["client"], prompt)
