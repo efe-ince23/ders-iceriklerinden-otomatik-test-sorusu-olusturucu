@@ -56,8 +56,8 @@ async def get_user_test_history(
             text("""
                 SELECT
                     tr.id::text as test_id,
-                    d.id::text as document_id,
-                    d.filename,
+                    COALESCE(d.id::text, '') as document_id,
+                    COALESCE(d.filename, t.title) as filename,
                     t.difficulty,
                     t.question_count,
                     tr.score,
@@ -68,7 +68,7 @@ async def get_user_test_history(
                     tr.completed_at
                 FROM test_results tr
                 JOIN tests t ON tr.test_id = t.id
-                JOIN documents d ON t.document_id = d.id
+                LEFT JOIN documents d ON t.document_id = d.id
                 WHERE tr.user_id = :user_id
                 ORDER BY tr.completed_at DESC
                 LIMIT :limit
@@ -130,7 +130,7 @@ async def get_test_detail(test_id: str) -> dict:
                     t.title,
                     t.difficulty,
                     t.question_count,
-                    d.filename,
+                    COALESCE(d.filename, t.title) as filename,
                     tr.score,
                     tr.grade,
                     tr.correct_count,
@@ -139,7 +139,7 @@ async def get_test_detail(test_id: str) -> dict:
                     tr.completed_at,
                     tr.answers_json
                 FROM tests t
-                JOIN documents d ON t.document_id = d.id
+                LEFT JOIN documents d ON t.document_id = d.id
                 LEFT JOIN test_results tr ON tr.test_id = t.id
                 WHERE t.id = :test_id
             """),

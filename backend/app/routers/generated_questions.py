@@ -327,15 +327,153 @@ async def submit_test(document_id: str, submission: TestSubmission) -> TestResul
         )
 
 
-@router.delete("/document/{document_id}")
-async def delete_questions(document_id: str) -> dict:
-    """Delete all generated questions for a document."""
+def _resolve_document_uuid(document_id: str) -> uuid.UUID:
+    """file_id (32 hex) veya UUID kabul eder, documents.id döndürür."""
+    is_file_id = bool(document_id and len(document_id) == 32 and re.match(r'^[a-f0-9]+$', document_id))
+
+    if is_file_id:
+        with engine.begin() as conn:
+            row = conn.execute(
+                text("SELECT id FROM documents WHERE file_id = :file_id"),
+                {"file_id": document_id},
+            ).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doküman bulunamadı.")
+        return row[0]
+
     try:
-        doc_uuid = uuid.UUID(document_id)
+        return uuid.UUID(document_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Geçersiz ID")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Geçersiz doküman ID formatı.")
+
+
+class ExplanationsRequest(BaseModel):
+    """Optional subset of question ids to explain."""
+    question_ids: list[str] | None = None
+
+
+class ExplanationsResponse(BaseModel):
+    """AI-generated explanations keyed by question id."""
+    explanations: dict[str, str]
+
+
+@router.post("/document/{document_id}/explanations", response_model=ExplanationsResponse)
+async def generate_explanations(document_id: str, request: ExplanationsRequest | None = None) -> ExplanationsResponse:
+    """Generate per-question reasoning explanations using course content. Accepts file_id or UUID."""
+    doc_uuid = _resolve_document_uuid(document_id)
 
     with engine.begin() as conn:
+        rows = conn.execute(
+            text("""
+                SELECT q.id::text, q.question_text, q.explanation,
+                    (SELECT string_agg(
+                        o.label || ') ' || o.option_text || CASE WHEN o.is_correct THEN ' [DOĞRU CEVAP]' ELSE '' END,
+                        ' | ' ORDER BY o.order_index)
+                     FROM options o WHERE o.question_id = q.id) AS opts
+                FROM questions q
+                WHERE q.document_id = :id
+                ORDER BY q.created_at
+            """),
+            {"id": doc_uuid},
+        ).fetchall()
+
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bu doküman için soru bulunamadı.")
+
+    wanted = set(request.question_ids) if request and request.question_ids else None
+    questions = [(r[0], r[1], r[2] or "", r[3] or "") for r in rows if not wanted or r[0] in wanted]
+
+    if not questions:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Belirtilen sorular bulunamadı.")
+
+    # Her soru için doküman içinden ilgili içerik parçasını çek (Qdrant anlamsal arama)
+    contexts: dict[str, str] = {}
+    try:
+        from app.services.semantic_search import search_by_topic
+        for qid, qtext, _, _ in questions:
+            try:
+                chunks = search_by_topic(str(doc_uuid), qtext, top_k=2, score_threshold=0.15)
+                contexts[qid] = "\n".join(c.text for c in chunks)[:1200]
+            except Exception:
+                contexts[qid] = ""
+    except Exception:
+        pass
+
+    # Bağlam boşsa dokümanın genel metnini fallback olarak kullan
+    if not any(contexts.values()):
+        try:
+            from app.services.semantic_search import _fallback_full_text_search
+            fb = _fallback_full_text_search(str(doc_uuid), top_k=1, max_total_chars=12000)
+            shared = fb.combined_text[:12000]
+            for qid, *_ in questions:
+                contexts[qid] = shared
+        except Exception:
+            pass
+
+    # Prompt: her soru için "cevap bu çünkü ..." formatında açıklama iste
+    blocks = []
+    for i, (qid, qtext, _, opts) in enumerate(questions, start=1):
+        ctx = contexts.get(qid, "") or "(içerik bulunamadı)"
+        blocks.append(
+            f"Soru {i}: {qtext}\nSeçenekler: {opts}\nİlgili ders içeriği: {ctx}\n"
+        )
+
+    prompt = f"""Sen eğitimci bir yapay zeka asistanısın. Aşağıdaki çoktan seçmeli soruların DOĞRU CEVABININ NEDEN DOĞRU olduğunu, ders içeriğine dayanarak Türkçe açıkla.
+
+Her açıklama 2-4 cümle olsun. "Doğru cevap X'tir çünkü ..." diye başla, ders içeriğindeki bilgiye atıf yap, diğer şıkların neden yanlış olduğunu kısaca belirt.
+
+Sorular:
+{chr(10).join(blocks)}
+
+SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
+{{"1": "açıklama metni", "2": "açıklama metni", ...}}"""
+
+    explanations: dict[str, str] = {}
+    try:
+        from app.services.rag_generator import _call_gemini, _get_llm_client
+        llm = _get_llm_client()
+        if llm["type"] == "gemini":
+            max_tokens = min(len(questions) * 400 + 2000, 30000)
+            response_text = _call_gemini(llm["client"], prompt, max_tokens=max_tokens)
+
+            import json
+            import re
+            text_out = (response_text or "").strip()
+            if text_out.startswith("```"):
+                text_out = re.sub(r"^```(?:json)?\s*", "", text_out)
+                text_out = re.sub(r"\s*```$", "", text_out)
+            data = json.loads(text_out)
+
+            for i, (qid, _, stored, _) in enumerate(questions, start=1):
+                ai_text = data.get(str(i)) or data.get(qid) or ""
+                explanations[qid] = str(ai_text).strip() or stored
+        else:
+            raise ValueError("Desteklenmeyen LLM tipi")
+    except Exception as e:
+        print(f"Explanation generation failed, using stored: {e}")
+        for qid, _, stored, _ in questions:
+            explanations[qid] = stored
+
+    return ExplanationsResponse(explanations=explanations)
+
+
+@router.delete("/document/{document_id}")
+async def delete_questions(document_id: str) -> dict:
+    """Delete all generated questions (and their options) for a document. Accepts file_id or UUID."""
+    doc_uuid = _resolve_document_uuid(document_id)
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("""
+                DELETE FROM options WHERE question_id IN
+                (SELECT id FROM questions WHERE document_id = :id)
+            """),
+            {"id": doc_uuid},
+        )
+        conn.execute(
+            text("DELETE FROM question_embeddings WHERE question_id IN (SELECT id FROM questions WHERE document_id = :id)"),
+            {"id": doc_uuid},
+        )
         result = conn.execute(
             text("DELETE FROM questions WHERE document_id = :id"),
             {"id": doc_uuid},

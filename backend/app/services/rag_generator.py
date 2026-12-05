@@ -450,6 +450,19 @@ def save_generated_questions(
 
             document_id = doc_row[0]
 
+            # Aynı doküman için daha önce üretilmiş soruları temizle (birikmeyi önle)
+            conn.execute(
+                text("""
+                    DELETE FROM options WHERE question_id IN
+                    (SELECT id FROM questions WHERE document_id = :doc_id)
+                """),
+                {"doc_id": document_id},
+            )
+            conn.execute(
+                text("DELETE FROM questions WHERE document_id = :doc_id"),
+                {"doc_id": document_id},
+            )
+
             # Get first topic ID if provided
             topic_id = None
             if topic_ids and len(topic_ids) > 0:

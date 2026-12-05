@@ -318,6 +318,28 @@ interface TestSubmission {
   token?: string | null
 }
 
+export async function deleteQuestions(documentId: string): Promise<void> {
+  const response = await safeFetch(buildUrl(`/api/questions/document/${encodeURIComponent(documentId)}`), {
+    method: 'DELETE',
+  })
+  if (!response.ok && response.status !== 404) {
+    await throwResponseError(response)
+  }
+}
+
+export async function getQuestionExplanations(documentId: string): Promise<Record<string, string>> {
+  const response = await safeFetch(buildUrl(`/api/questions/document/${encodeURIComponent(documentId)}/explanations`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  if (!response.ok) {
+    await throwResponseError(response)
+  }
+  const data = (await response.json()) as { explanations: Record<string, string> }
+  return data.explanations
+}
+
 export async function submitTest(documentId: string, answers: AnswerSubmission[]): Promise<TestResult> {
   const token = getStoredToken()
   const response = await safeFetch(buildUrl(`/api/questions/document/${encodeURIComponent(documentId)}/test`), {

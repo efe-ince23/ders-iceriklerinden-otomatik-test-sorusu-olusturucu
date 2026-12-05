@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
 import { AlertCircle, ArrowRight, BookOpen, Check, FileText, GraduationCap, Loader2, LogIn, Sparkles, UploadCloud, User, X, RotateCcw } from 'lucide-react'
-import { ApiConnectionError, checkHealth, deleteUploadedFile, generateQuestions, getCurrentUser, getQuestionsByDocument, getStoredToken, getTopicsByDocument, getUserHistory, loginUser, logoutUser, registerUser, storeToken, submitTest, uploadFile } from './services/api'
+import { ApiConnectionError, checkHealth, deleteQuestions, deleteUploadedFile, generateQuestions, getCurrentUser, getQuestionExplanations, getQuestionsByDocument, getStoredToken, getTopicsByDocument, getUserHistory, loginUser, logoutUser, registerUser, storeToken, submitTest, uploadFile } from './services/api'
 import type { AuthUser, FileMetadata, GenerateQuestionsResponse, QuestionDetail, QuestionLevel, TestHistoryResponse, TestResult, TopicResponse } from './services/api'
 
 const acceptedExtensions = ['.pdf', '.docx', '.pptx']
@@ -44,6 +44,7 @@ function App() {
   const [answers, setAnswers] = useState<Record<string, number>>({})
   const [showTest, setShowTest] = useState(false)
   const [testResult, setTestResult] = useState<TestResult | null>(null)
+  const [explanations, setExplanations] = useState<Record<string, string>>({})
   const [loadingQuestions, setLoadingQuestions] = useState(false)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [showAuthModal, setShowAuthModal] = useState(false)
@@ -381,6 +382,7 @@ function App() {
       setShowTest(true)
       setAnswers({})
       setTestResult(null)
+      setExplanations({})
     } catch (error: unknown) {
       setNotice({ type: 'error', text: 'Sorular yüklenemedi.' })
     } finally {
@@ -405,6 +407,11 @@ function App() {
       const result = await submitTest(uploadedFile.file_id, answerList)
       setTestResult(result)
       setNotice({ type: 'success', text: `Test tamamlandı! Puan: ${result.score}% - ${result.grade}` })
+
+      // AI açıklamalarını arka planda çek (başarısız olursa kayıtlı açıklamalar kalır)
+      getQuestionExplanations(uploadedFile.file_id)
+        .then(setExplanations)
+        .catch(() => {})
     } catch (error: unknown) {
       setNotice({ type: 'error', text: 'Test gönderilemedi.' })
     } finally {
@@ -412,7 +419,27 @@ function App() {
     }
   }
 
-  const handleResetTest = () => {
+  const handleResetTest = async () => {
+    if (!uploadedFile) return
+    setSubmitting(true)
+    try {
+      await deleteQuestions(uploadedFile.file_id)
+      setQuestions([])
+      setAnswers({})
+      setTestResult(null)
+      setExplanations({})
+      setShowTest(false)
+      setNotice({ type: 'success', text: 'Sorular temizlendi. Yeni soru oluşturmak için "Soru Oluştur"a basın.' })
+    } catch {
+      setAnswers({})
+      setTestResult(null)
+      setNotice({ type: 'error', text: 'Sorular temizlenemedi.' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleRetakeTest = () => {
     setAnswers({})
     setTestResult(null)
   }
@@ -615,7 +642,7 @@ function App() {
                   className="test-reset-button"
                   type="button"
                   onClick={handleResetTest}
-                  disabled={Object.keys(answers).length === 0}
+                  disabled={submitting || questions.length === 0}
                 >
                   <RotateCcw size={16} />
                   Sıfırla
@@ -664,11 +691,32 @@ function App() {
                         )
                       })}
                     </div>
-                    {testResult && q.explanation && (
-                      <div className="question-explanation">
-                        <strong>Açıklama:</strong> {q.explanation}
-                      </div>
-                    )}
+                    {testResult && (() => {
+                      const selectedIdx = answers[q.id]
+                      const correctIdx = q.options.findIndex((o) => o.is_correct)
+                      const status = selectedIdx === undefined ? 'blank' : selectedIdx === correctIdx ? 'correct' : 'wrong'
+                      const optLabel = (i: number) => q.options[i]?.label ?? String.fromCharCode(65 + i)
+                      return (
+                        <div className={`question-feedback ${status}`}>
+                          <div className="feedback-header">
+                            <span className={`feedback-badge ${status}`}>
+                              {status === 'correct' ? 'Doğru' : status === 'wrong' ? 'Yanlış' : 'Boş'}
+                            </span>
+                            {status === 'wrong' && selectedIdx !== undefined && (
+                              <span className="feedback-answer">Senin cevabın: {optLabel(selectedIdx)}</span>
+                            )}
+                            {status !== 'correct' && correctIdx >= 0 && (
+                              <span className="feedback-answer">Doğru cevap: {optLabel(correctIdx)}</span>
+                            )}
+                          </div>
+                          {(explanations[q.id] || q.explanation) && (
+                            <div className="feedback-explanation">
+                              <strong>Açıklama:</strong> {explanations[q.id] || q.explanation}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
                   </div>
                 ))}
               </div>
@@ -719,7 +767,7 @@ function App() {
                 <button
                   className="submit-test-button"
                   type="button"
-                  onClick={handleResetTest}
+                  onClick={handleRetakeTest}
                 >
                   <RotateCcw size={17} />
                   Tekrar Çöz
